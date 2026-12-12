@@ -343,6 +343,17 @@ enum window_op_error window_manager_move_window_relative(struct window_manager *
     return WINDOW_OP_ERROR_SUCCESS;
 }
 
+static void window_manager_cancel_resize(uint32_t wid)
+{
+    pthread_mutex_lock(&g_window_manager.window_animations_lock);
+    struct window_animation *animation = table_find(&g_window_manager.window_animations_table, &wid);
+    if (animation && animation->window_ref) {
+        __atomic_store_n(&animation->skip, true, __ATOMIC_RELEASE);
+        table_remove(&g_window_manager.window_animations_table, &wid);
+    }
+    pthread_mutex_unlock(&g_window_manager.window_animations_lock);
+}
+
 void window_manager_resize_window_relative_internal(struct window *window, CGRect frame, int direction, float dx, float dy, bool animate)
 {
     TIME_FUNCTION;
@@ -358,6 +369,7 @@ void window_manager_resize_window_relative_internal(struct window *window, CGRec
     if (animate) {
         window_manager_animate_window((struct window_capture) { .window = window, .x = fx, .y = fy, .w = fw, .h = fh });
     } else {
+        window_manager_cancel_resize(window->id);
         AX_ENHANCED_UI_WORKAROUND(window->application->ref, {
             window_manager_move_window(window, fx, fy);
             window_manager_resize_window(window, fw, fh);
@@ -402,10 +414,13 @@ enum window_op_error window_manager_resize_window_relative(struct window_manager
             if (animate) {
                 window_manager_animate_window((struct window_capture) { .window = window, .x = window->frame.origin.x, .y = window->frame.origin.y, .w = dx, .h = dy });
             } else {
+                window_manager_cancel_resize(window->id);
                 AX_ENHANCED_UI_WORKAROUND(window->application->ref, { window_manager_resize_window(window, dx, dy); });
             }
         } else {
-            window_manager_resize_window_relative_internal(window, window_ax_frame(window), direction, dx, dy, animate);
+            CGRect frame;
+            if (!window_manager_resize_target(window->id, &frame)) frame = window_ax_frame(window);
+            window_manager_resize_window_relative_internal(window, frame, direction, dx, dy, animate);
         }
     }
 
@@ -763,6 +778,7 @@ void window_manager_animate_window_list(struct window_capture *window_list, int 
         window_manager_animate_window_list_async(window_list, window_count);
     } else {
         for (int i = 0; i < window_count; ++i) {
+            window_manager_cancel_resize(window_list[i].window->id);
             window_manager_set_window_frame(window_list[i].window, window_list[i].x, window_list[i].y, window_list[i].w, window_list[i].h);
         }
     }
@@ -775,11 +791,12 @@ void window_manager_animate_window(struct window_capture capture)
     window_manager_animate_window_list(&capture, 1);
 }
 
-bool window_manager_is_window_resizing(uint32_t wid)
+bool window_manager_resize_target(uint32_t wid, CGRect *target)
 {
     pthread_mutex_lock(&g_window_manager.window_animations_lock);
     struct window_animation *animation = table_find(&g_window_manager.window_animations_table, &wid);
     bool result = animation && animation->window_ref;
+    if (result && target) *target = CGRectMake(animation->x, animation->y, animation->w, animation->h);
     pthread_mutex_unlock(&g_window_manager.window_animations_lock);
     return result;
 }
@@ -2473,6 +2490,7 @@ void window_manager_toggle_window_windowed_fullscreen(struct window *window)
         window_set_flag(window, WINDOW_WINDOWED);
         window->windowed_frame = window->frame;
         CGRect bounds = display_bounds_constrained(did, true);
+        window->windowed_target = bounds;
         window_manager_animate_window((struct window_capture) { .window = window, .x = bounds.origin.x, .y = bounds.origin.y, .w = bounds.size.width, .h = bounds.size.height });
     }
 }
@@ -2660,13 +2678,12 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
         struct window *window = window_manager_find_window(wm, window_list[i]);
         if (!window) continue;
 
-        // Fullscreen-exit resize notifications can precede the AX state change.
-        if (window_check_flag(window, WINDOW_FULLSCREEN) && !window_is_fullscreen(window)) {
-            window_refresh_ax_state(window);
-            window_clear_flag(window, WINDOW_FULLSCREEN);
+        if (window_check_flag(window, WINDOW_FULLSCREEN)) {
+            window_update_frame(window, view->sid);
+            if (window_check_flag(window, WINDOW_FULLSCREEN)) continue;
         }
 
-        if (!window_manager_should_manage_window(window)) continue;
+        if (view->layout == VIEW_FLOAT || !window_manager_should_manage_window(window)) continue;
 
         struct view *existing_view = window_manager_find_managed_window(wm, window);
         if (existing_view && existing_view->layout != VIEW_FLOAT && existing_view != view) {
@@ -2711,12 +2728,13 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
 void window_manager_validate_and_check_for_windows_on_space(struct space_manager *sm, struct window_manager *wm, uint64_t sid)
 {
     struct view *view = space_manager_find_view(sm, sid);
-    if (view->layout == VIEW_FLOAT) return;
+    if (!space_is_user(sid)) return;
 
     int window_count = 0;
     uint32_t *window_list = space_window_list(sid, &window_count, false);
-    window_manager_validate_windows_on_space(wm, view, window_list, window_count);
+    if (view->layout != VIEW_FLOAT) window_manager_validate_windows_on_space(wm, view, window_list, window_count);
     window_manager_check_for_windows_on_space(wm, view, window_list, window_count);
+    if (view->layout == VIEW_FLOAT) return;
 
     //
     // @cleanup

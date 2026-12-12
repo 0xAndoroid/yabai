@@ -30,6 +30,7 @@ static MOUSE_HANDLER(mouse_handler)
     } break;
     case kCGEventLeftMouseDown:
     case kCGEventRightMouseDown: {
+        mouse_state->drag_detected = false;
         uint8_t mod = mouse_mod_from_cgflags(CGEventGetFlags(event));
         event_loop_post(&g_event_loop, MOUSE_DOWN, (void *) CFRetain(event), mod);
 
@@ -41,7 +42,7 @@ static MOUSE_HANDLER(mouse_handler)
     } break;
     case kCGEventLeftMouseUp:
     case kCGEventRightMouseUp: {
-        event_loop_post(&g_event_loop, MOUSE_UP, (void *) CFRetain(event), 0);
+        event_loop_post(&g_event_loop, MOUSE_UP, (void *) CFRetain(event), mouse_state->drag_detected);
 
         if (mouse_state->consume_mouse_click) {
             if (!mouse_state->drag_detected) {
@@ -49,7 +50,6 @@ static MOUSE_HANDLER(mouse_handler)
                 CGEventTapPostEvent(proxy, event);
             }
 
-            mouse_state->drag_detected = false;
             mouse_state->consume_mouse_click = false;
             CFRelease(mouse_state->consumed_event);
             return NULL;

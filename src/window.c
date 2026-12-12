@@ -735,7 +735,7 @@ CFStringRef window_title(struct window *window)
 
 CGPoint window_ax_origin(struct window *window)
 {
-    CGPoint origin = {0};
+    CGPoint origin = window->frame.origin;
     CFTypeRef position_ref = NULL;
 
     AXUIElementCopyAttributeValue(window->ref, kAXPositionAttribute, &position_ref);
@@ -750,7 +750,7 @@ CGPoint window_ax_origin(struct window *window)
 
 CGRect window_ax_frame(struct window *window)
 {
-    CGRect frame = {0};
+    CGRect frame = window->frame;
     CFTypeRef position_ref = NULL;
     CFTypeRef size_ref = NULL;
 
@@ -865,17 +865,59 @@ static bool window_is_minimized(struct window *window)
     return result;
 }
 
+static bool window_read_fullscreen(struct window *window, bool *fullscreen)
+{
+    CFTypeRef value;
+    if (AXUIElementCopyAttributeValue(window->ref, kAXFullscreenAttribute, &value) != kAXErrorSuccess) return false;
+
+    *fullscreen = CFBooleanGetValue(value);
+    CFRelease(value);
+    return true;
+}
+
 bool window_is_fullscreen(struct window *window)
 {
-    Boolean result = 0;
-    CFTypeRef value;
+    bool fullscreen;
+    return window_read_fullscreen(window, &fullscreen) && fullscreen;
+}
 
-    if (AXUIElementCopyAttributeValue(window->ref, kAXFullscreenAttribute, &value) == kAXErrorSuccess) {
-        result = CFBooleanGetValue(value);
-        CFRelease(value);
+bool window_update_frame(struct window *window, uint64_t desktop)
+{
+    bool was_fullscreen = window_check_flag(window, WINDOW_FULLSCREEN);
+    bool native;
+    bool observed = window_read_fullscreen(window, &native);
+
+    if (observed && native) {
+        if (desktop || window->ax_fullscreen != AX_FULLSCREEN_ACTIVE) window->fullscreen_resize_sent = false;
+        window->ax_fullscreen = AX_FULLSCREEN_ACTIVE;
+        window_set_flag(window, WINDOW_FULLSCREEN);
+    } else if (was_fullscreen && (observed || window->ax_fullscreen == AX_FULLSCREEN_EXITING)) {
+        // AX can clear before desktop arrival. A sticky window's first Space need not be visible.
+        if (window->ax_fullscreen == AX_FULLSCREEN_ACTIVE) window->ax_fullscreen = AX_FULLSCREEN_EXITING;
+        uint64_t sid = desktop;
+        if (window_is_sticky(window->id)) sid = window_display_space(window->id);
+        else if (!sid) sid = window_space(window->id);
+        if (sid && space_is_user(sid)) window_clear_flag(window, WINDOW_FULLSCREEN);
     }
 
-    return result;
+    bool fullscreen = window_check_flag(window, WINDOW_FULLSCREEN);
+    if (desktop && fullscreen) return false;
+
+    CGRect frame = window_ax_frame(window);
+    bool frame_changed = !CGRectEqualToRect(frame, window->frame);
+    bool resized = !CGSizeEqualToSize(frame.size, window->frame.size);
+    bool entered = !was_fullscreen && fullscreen;
+    bool exited = !fullscreen && window->ax_fullscreen == AX_FULLSCREEN_EXITING;
+    if (resized || (!was_fullscreen && frame_changed) || entered || (exited && !window->fullscreen_resize_sent)) {
+        event_signal_push(SIGNAL_WINDOW_RESIZED, window);
+    }
+
+    // The sole exit resize can arrive before AX clears or while the attribute is unreadable.
+    if (resized && was_fullscreen && fullscreen) window->fullscreen_resize_sent = true;
+    if (exited) window->ax_fullscreen = AX_FULLSCREEN_NONE;
+    window->frame = frame;
+    if (was_fullscreen != fullscreen) window_refresh_ax_state(window);
+    return frame_changed || was_fullscreen != fullscreen;
 }
 
 bool window_is_sticky(uint32_t wid)
@@ -1159,13 +1201,14 @@ struct window *window_create(struct application *application, AXUIElementRef win
         window_set_flag(window, WINDOW_RESIZABLE);
     }
 
-    if ((window_is_fullscreen(window)) ||
-        (space_is_fullscreen(window_space(window->id)))) {
-        window_set_flag(window, WINDOW_FULLSCREEN);
-    }
+    bool sticky = window_is_sticky(window->id);
+    if (sticky) window_set_flag(window, WINDOW_STICKY);
 
-    if (window_is_sticky(window->id)) {
-        window_set_flag(window, WINDOW_STICKY);
+    if (window_is_fullscreen(window)) {
+        window->ax_fullscreen = AX_FULLSCREEN_ACTIVE;
+        window_set_flag(window, WINDOW_FULLSCREEN);
+    } else if (space_is_fullscreen(sticky ? window_display_space(window->id) : window_space(window->id))) {
+        window_set_flag(window, WINDOW_FULLSCREEN);
     }
 
     return window;

@@ -688,7 +688,7 @@ static EVENT_HANDLER(WINDOW_MOVED)
         return;
     }
 
-    bool live_resize = window_manager_is_window_resizing(window->id);
+    bool live_resize = window_manager_resize_target(window->id, NULL);
     CGPoint new_origin = window_ax_origin(window);
     if (CGPointEqualToPoint(new_origin, window->frame.origin)) {
         debug("%s:DEBOUNCED %s %d\n", __FUNCTION__, window->application->name, window->id);
@@ -697,7 +697,7 @@ static EVENT_HANDLER(WINDOW_MOVED)
 
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
     event_signal_push(SIGNAL_WINDOW_MOVED, window);
-    bool windowed_fullscreen = CGRectEqualToRect(window->windowed_frame, window->frame);
+    bool windowed_fullscreen = window_check_flag(window, WINDOW_WINDOWED) && CGPointEqualToPoint(window->windowed_target.origin, new_origin);
     window->frame.origin = new_origin;
 
     if (!windowed_fullscreen && !live_resize) {
@@ -723,6 +723,29 @@ static EVENT_HANDLER(WINDOW_MOVED)
     }
 }
 
+static void window_reconcile_grid(struct window *window, struct view *view)
+{
+    struct window_node *node = view_find_window_node(view, window->id);
+    if (!node) return;
+
+    CGRect frame = window->frame;
+    if ((AX_DIFF(node->area.x, frame.origin.x)   ||
+         AX_DIFF(node->area.y, frame.origin.y)   ||
+         AX_DIFF(node->area.w, frame.size.width) ||
+         AX_DIFF(node->area.h, frame.size.height))
+     &&
+       (!node->zoom || AX_DIFF(node->zoom->area.x, frame.origin.x)   ||
+                       AX_DIFF(node->zoom->area.y, frame.origin.y)   ||
+                       AX_DIFF(node->zoom->area.w, frame.size.width) ||
+                       AX_DIFF(node->zoom->area.h, frame.size.height))) {
+        if (space_is_visible(view->sid)) {
+            window_node_flush(node);
+        } else {
+            view_set_flag(view, VIEW_IS_DIRTY);
+        }
+    }
+}
+
 static EVENT_HANDLER(WINDOW_RESIZED)
 {
     uint32_t window_id = (uint32_t)(intptr_t) context;
@@ -740,30 +763,13 @@ static EVENT_HANDLER(WINDOW_RESIZED)
     }
 
     bool was_fullscreen = window_check_flag(window, WINDOW_FULLSCREEN);
-    bool is_fullscreen = window_is_fullscreen(window);
-
-    bool live_resize = window_manager_is_window_resizing(window->id);
-    CGRect new_frame = window_ax_frame(window);
-    if (CGRectEqualToRect(new_frame, window->frame) && was_fullscreen == is_fullscreen) {
-        debug("%s:DEBOUNCED %s %d\n", __FUNCTION__, window->application->name, window->id);
-        return;
-    }
+    bool live_resize = window_manager_resize_target(window->id, NULL);
+    CGRect previous_frame = window->frame;
+    if (!window_update_frame(window, 0)) return;
 
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
-    event_signal_push(SIGNAL_WINDOW_RESIZED, window);
-
-    if (is_fullscreen) {
-        window_set_flag(window, WINDOW_FULLSCREEN);
-    } else {
-        window_clear_flag(window, WINDOW_FULLSCREEN);
-    }
-
-    if (was_fullscreen != is_fullscreen) {
-        window_refresh_ax_state(window);
-    }
-
-    bool windowed_fullscreen = CGRectEqualToRect(window->windowed_frame, window->frame);
-    window->frame = new_frame;
+    bool is_fullscreen = window_check_flag(window, WINDOW_FULLSCREEN);
+    CGRect new_frame = window->frame;
 
     if (!was_fullscreen && is_fullscreen) {
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
@@ -773,40 +779,23 @@ static EVENT_HANDLER(WINDOW_RESIZED)
             window_manager_purify_window(&g_window_manager, window);
         }
     } else if (was_fullscreen && !is_fullscreen) {
-        window_manager_wait_for_native_fullscreen_transition(window);
-
         if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
             struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, window_space(window->id));
             window_manager_add_managed_window(&g_window_manager, window, view);
         }
-    } else if (!was_fullscreen == !is_fullscreen) {
+    } else {
         if (g_mouse_state.current_action == MOUSE_MODE_MOVE && g_mouse_state.window == window) {
             g_mouse_state.window_frame.size = g_mouse_state.window->frame.size;
         }
 
+        bool windowed_fullscreen = window_check_flag(window, WINDOW_WINDOWED)
+            && (CGPointEqualToPoint(previous_frame.origin, new_frame.origin) || CGPointEqualToPoint(window->windowed_target.origin, new_frame.origin))
+            && (CGSizeEqualToSize(previous_frame.size, new_frame.size) || CGSizeEqualToSize(window->windowed_target.size, new_frame.size));
         if (!windowed_fullscreen && !live_resize) {
             window_clear_flag(window, WINDOW_WINDOWED);
-
-            if (!g_mouse_state.window || g_mouse_state.window != window) {
+            if (g_mouse_state.window != window) {
                 struct view *view = window_manager_find_managed_window(&g_window_manager, window);
-                if (view) {
-                    struct window_node *node = view_find_window_node(view, window->id);
-                    if (node && (AX_DIFF(node->area.x, new_frame.origin.x)   ||
-                                 AX_DIFF(node->area.y, new_frame.origin.y)   ||
-                                 AX_DIFF(node->area.w, new_frame.size.width) ||
-                                 AX_DIFF(node->area.h, new_frame.size.height))
-                             &&
-                       (!node->zoom || AX_DIFF(node->zoom->area.x, new_frame.origin.x)   ||
-                                       AX_DIFF(node->zoom->area.y, new_frame.origin.y)   ||
-                                       AX_DIFF(node->zoom->area.w, new_frame.size.width) ||
-                                       AX_DIFF(node->zoom->area.h, new_frame.size.height))) {
-                        if (space_is_visible(view->sid)) {
-                            window_node_flush(node);
-                        } else {
-                            view_set_flag(view, VIEW_IS_DIRTY);
-                        }
-                    }
-                }
+                if (view) window_reconcile_grid(window, view);
             }
         }
     }
@@ -1123,6 +1112,14 @@ static EVENT_HANDLER(MOUSE_UP)
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
     if (!src_view) goto err;
+
+    bool dragged = param1;
+    if (!dragged && CGPointEqualToPoint(point, g_mouse_state.down_location)) {
+        if (!window_check_flag(g_mouse_state.window, WINDOW_WINDOWED) && !window_manager_resize_target(g_mouse_state.window->id, NULL)) {
+            window_reconcile_grid(g_mouse_state.window, src_view);
+        }
+        goto err;
+    }
 
     struct mouse_window_info info;
     mouse_window_info_populate(&g_mouse_state, &info);

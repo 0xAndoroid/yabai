@@ -1,0 +1,2 @@
+[[pre-merge]]
+tests = "make -j1 -C tests build run"

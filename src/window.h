@@ -84,6 +84,13 @@ static char *window_property_str[] =
 #undef WINDOW_PROPERTY_ENTRY
 };
 
+enum window_ax_fullscreen
+{
+    AX_FULLSCREEN_NONE,
+    AX_FULLSCREEN_ACTIVE,
+    AX_FULLSCREEN_EXITING
+};
+
 struct window
 {
     struct application *application;
@@ -95,6 +102,9 @@ struct window
     CFStringRef title;
     CGRect frame;
     CGRect windowed_frame;
+    CGRect windowed_target;
+    enum window_ax_fullscreen ax_fullscreen;
+    bool fullscreen_resize_sent;
     bool is_root;
     bool is_eligible;
     uint8_t notification;
@@ -165,6 +175,7 @@ void window_refresh_ax_state(struct window *window);
 bool window_can_minimize(struct window *window);
 bool window_is_undersized(struct window *window);
 bool window_is_fullscreen(struct window *window);
+bool window_update_frame(struct window *window, uint64_t desktop);
 bool window_is_real(struct window *window);
 bool window_is_standard(struct window *window);
 bool window_level_is_standard(struct window *window);
