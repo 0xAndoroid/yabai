@@ -6,6 +6,12 @@ static int64_t (* SLSPerformAsynchronousBridgedWindowManagementOperation)(void *
 extern mach_port_t mig_get_special_reply_port(void);
 extern AXUIElementRef _AXUIElementCreateWithRemoteToken(CFDataRef data);
 extern AXError _AXUIElementGetWindow(AXUIElementRef ref, uint32_t *wid);
+typedef struct __IOHIDEvent *IOHIDEventRef;
+extern IOHIDEventRef IOHIDEventCreateDockSwipeEvent(CFAllocatorRef allocator, uint64_t timestamp, uint32_t mask, uint32_t motion, double progress, double x, double y, uint32_t options);
+extern IOHIDEventRef IOHIDEventCreateVelocityEvent(CFAllocatorRef allocator, uint64_t timestamp, double x, double y, double z, uint32_t options);
+extern void IOHIDEventSetPhase(IOHIDEventRef event, uint32_t phase);
+extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
+extern void SLEventSetIOHIDEvent(CGEventRef event, IOHIDEventRef hid) __attribute__((weak_import));
 extern int SLSMainConnectionID(void);
 extern CGError SLSNewConnection(int zero, int *cid);
 extern CGError SLSReleaseConnection(int cid);

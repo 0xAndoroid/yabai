@@ -922,6 +922,51 @@ enum space_op_error space_manager_move_space_to_display(struct space_manager *sm
     return SPACE_OP_ERROR_SCRIPTING_ADDITION;
 }
 
+static CGEventRef space_manager_create_dock_swipe(double direction, CGGesturePhase phase)
+{
+    CGEventRef event = CGEventCreate(NULL);
+    if (!event) return NULL;
+
+    double progress = direction;
+    double velocity = direction * 9999.0;
+    if (workspace_is_macos_goldengate()) {
+        // WindowServer now reads the HID payload, not just the CG gesture fields.
+        // One 16.16 step establishes direction; the final velocity commits the swipe.
+        progress = direction / 65536.0;
+        uint64_t timestamp = mach_absolute_time();
+        IOHIDEventRef swipe = IOHIDEventCreateDockSwipeEvent(NULL, timestamp, 0, /* horizontal */ 1, progress, 0, 0, 0);
+        if (!swipe) goto failed;
+        IOHIDEventSetPhase(swipe, phase);
+
+        if (phase == kCGGesturePhaseEnded) {
+            IOHIDEventRef fling = IOHIDEventCreateVelocityEvent(NULL, timestamp, velocity, 0, 0, 0);
+            if (!fling) {
+                CFRelease(swipe);
+                goto failed;
+            }
+            IOHIDEventAppendEvent(swipe, fling, 0);
+            CFRelease(fling);
+        } else {
+            velocity = 0;
+        }
+
+        SLEventSetIOHIDEvent(event, swipe);
+        CFRelease(swipe);
+    }
+
+    CGEventSetIntegerValueField(event, /* kCGSEventTypeField            */  55, /* kCGSEventDockControl       */ 30);
+    CGEventSetIntegerValueField(event, /* kCGEventGestureHIDType        */ 110, /* kIOHIDEventTypeDockSwipe   */ 23);
+    CGEventSetIntegerValueField(event, /* kCGEventGestureSwipeMotion    */ 123, /* kCGGestureMotionHorizontal */  1);
+    CGEventSetDoubleValueField(event,  /* kCGEventGestureSwipeProgress  */ 124, progress);
+    CGEventSetDoubleValueField(event,  /* kCGEventGestureSwipeVelocityX */ 129, velocity);
+    CGEventSetIntegerValueField(event, /* kCGEventGesturePhase          */ 132, phase);
+    return event;
+
+failed:
+    CFRelease(event);
+    return NULL;
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
@@ -952,23 +997,30 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
     // Technique first observed in practice, and reverse-engineered from, BetterTouchTool.
     //
 
-    CGEventRef event_dock_control = CGEventCreate(NULL);
-    if (!event_dock_control) return false;
-
-    float sign = (new_index - cur_index) > 0 ? 1.0 : -1.0;
-    CGEventSetIntegerValueField(event_dock_control, /* kCGSEventTypeField            */  55, /* kCGSEventDockControl       */ 30);
-    CGEventSetIntegerValueField(event_dock_control, /* kCGEventGestureHIDType        */ 110, /* kIOHIDEventTypeDockSwipe   */ 23);
-    CGEventSetIntegerValueField(event_dock_control, /* kCGEventGestureSwipeMotion    */ 123, /* kCGGestureMotionHorizontal */  1);
-    CGEventSetDoubleValueField(event_dock_control,  /* kCGEventGestureSwipeProgress  */ 124, sign);
-    CGEventSetDoubleValueField(event_dock_control,  /* kCGEventGestureSwipeVelocityX */ 129, sign * 9999.0);
+    double direction = new_index > cur_index ? 1.0 : -1.0;
+    if (workspace_is_macos_goldengate()) {
+        if (!SLEventSetIOHIDEvent) return false;
+        // HID reports finger movement. With natural scrolling (the default),
+        // a swipe towards the next Space has negative horizontal velocity.
+        Boolean valid;
+        Boolean natural = CFPreferencesGetAppBooleanValue(CFSTR("com.apple.swipescrolldirection"), kCFPreferencesAnyApplication, &valid);
+        if (!valid || natural) direction = -direction;
+    }
 
     for (int i = 0; i < count; ++i) {
-        CGEventSetIntegerValueField(event_dock_control, /* kCGEventGesturePhase */ 132, /* kCGSGesturePhaseBegan */ 1);
-        CGEventPost(kCGSessionEventTap, event_dock_control);
-        CGEventSetIntegerValueField(event_dock_control, /* kCGEventGesturePhase */ 132, /* kCGSGesturePhaseEnded */ 4);
-        CGEventPost(kCGSessionEventTap, event_dock_control);
+        CGEventRef began = space_manager_create_dock_swipe(direction, kCGGesturePhaseBegan);
+        if (!began) return false;
+        CGEventRef ended = space_manager_create_dock_swipe(direction, kCGGesturePhaseEnded);
+        if (!ended) {
+            CFRelease(began);
+            return false;
+        }
+
+        CGEventPost(kCGSessionEventTap, began);
+        CGEventPost(kCGSessionEventTap, ended);
+        CFRelease(began);
+        CFRelease(ended);
     }
-    CFRelease(event_dock_control);
 
     if (focus_display) {
         display_manager_set_active_display_id(new_did);
@@ -1001,8 +1053,10 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
         if (focus_display) {
             display_manager_focus_display(new_did, sid);
         }
-    } else {
-        space_manager_focus_space_using_gesture(new_did, sid);
+    } else if (!space_manager_focus_space_using_gesture(new_did, sid)) {
+        return SPACE_OP_ERROR_GESTURE;
+    } else if (workspace_is_macos_goldengate() && ![NSThread isMainThread] && !workspace_wait_for_space(new_did, sid)) {
+        return SPACE_OP_ERROR_FOCUS_TIMEOUT;
     }
 
     return SPACE_OP_ERROR_SUCCESS;

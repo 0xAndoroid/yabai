@@ -1,13 +1,11 @@
+static NSCondition *space_changed;
+
 bool workspace_event_handler_begin(void **context)
 {
     NSOperatingSystemVersion version = [[NSProcessInfo processInfo] operatingSystemVersion];
 
-    //
-    // NOTE: Versions newer than Tahoe take the Tahoe code paths (checked against macOS 27.0),
-    // so an OS upgrade does not drop yabai back to the Big Sur paths.
-    //
-
-    NSInteger major = version.majorVersion > 26 ? 26 : version.majorVersion;
+    // Unknown releases must not fall back to Big Sur's notification and window-level paths.
+    NSInteger major = MIN(version.majorVersion, 27);
 #define SUPPORT_MACOS_VERSION(name, major_version) _workspace_is_macos_version_##name = major == major_version;
     SUPPORTED_MACOS_VERSION_LIST
 #undef SUPPORT_MACOS_VERSION
@@ -15,10 +13,25 @@ bool workspace_event_handler_begin(void **context)
     workspace_context *ws_context = [workspace_context alloc];
     if (!ws_context) return false;
 
+    space_changed = [[NSCondition alloc] init];
     [ws_context init];
     *context = ws_context;
 
     return true;
+}
+
+// The message handler runs on the event-loop thread. Wake it directly from
+// NSWorkspace: queued SPACE_CHANGED events cannot run until the handler returns.
+bool workspace_wait_for_space(uint32_t did, uint64_t sid)
+{
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    [space_changed lock];
+    bool reached = display_space_id(did) == sid;
+    while (!reached && [space_changed waitUntilDate:deadline]) {
+        reached = display_space_id(did) == sid;
+    }
+    [space_changed unlock];
+    return reached || display_space_id(did) == sid;
 }
 
 bool workspace_use_macos_space_workaround(void)
@@ -292,6 +305,9 @@ extern struct event_loop g_event_loop;
 
 - (void)activeSpaceDidChange:(NSNotification *)notification
 {
+    [space_changed lock];
+    [space_changed signal];
+    [space_changed unlock];
     event_loop_post(&g_event_loop, SPACE_CHANGED, NULL, 0);
 }
 

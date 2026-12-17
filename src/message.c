@@ -1787,8 +1787,10 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "cannot focus space because the display is in the middle of an animation.\n");
                 } else if (result == SPACE_OP_ERROR_IN_MISSION_CONTROL) {
                     daemon_fail(rsp, "cannot focus space because mission-control is active.\n");
-                } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
-                    daemon_fail(rsp, "cannot focus space due to an error with the scripting-addition.\n");
+                } else if (result == SPACE_OP_ERROR_GESTURE) {
+                    daemon_fail(rsp, "cannot construct the gesture to focus space.\n");
+                } else if (result == SPACE_OP_ERROR_FOCUS_TIMEOUT) {
+                    daemon_fail(rsp, "timed out waiting for the requested space to become active.\n");
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_SWITCH)) {
