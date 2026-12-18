@@ -1,4 +1,5 @@
 extern struct window_manager g_window_manager;
+extern struct mouse_state g_mouse_state;
 extern int g_connection;
 
 static TABLE_HASH_FUNC(hash_view)
@@ -488,7 +489,7 @@ void space_manager_toggle_window_split(struct space_manager *sm, struct window *
     }
 }
 
-int space_manager_mission_control_index(uint64_t sid)
+static int space_manager_space_index(uint64_t sid, bool desktops_only)
 {
     uint64_t result = 0;
     int desktop_cnt = 1;
@@ -508,7 +509,8 @@ int space_manager_mission_control_index(uint64_t sid)
             CFNumberGetValue(sid_ref, CFNumberGetType(sid_ref), &result);
             if (sid == result) goto out;
 
-            ++desktop_cnt;
+            // Mission Control counts fullscreen Spaces; Dock's Desktop hotkeys do not.
+            if (!desktops_only || space_is_user(result)) ++desktop_cnt;
         }
     }
 
@@ -516,6 +518,11 @@ int space_manager_mission_control_index(uint64_t sid)
 out:
     CFRelease(display_spaces_ref);
     return desktop_cnt;
+}
+
+int space_manager_mission_control_index(uint64_t sid)
+{
+    return space_manager_space_index(sid, false);
 }
 
 uint64_t space_manager_mission_control_space(int desktop_id)
@@ -702,6 +709,97 @@ void space_manager_move_window_to_space(uint64_t sid, struct window *window)
         SLSSetWindowListWorkspace(g_connection, &window->id, 1, 0x79616265);
         SLSSpaceSetCompatID(g_connection, sid, 0x0);
     }
+}
+
+static bool window_is_only_on_space(uint32_t wid, uint64_t sid)
+{
+    int count;
+    uint64_t *spaces = window_space_list(wid, &count);
+    return spaces && count == 1 && spaces[0] == sid;
+}
+
+// On 27.3 WindowManager rejects bridged moves. Dock carries a dragged window
+// on a Desktop shortcut, but ignores the swipes used by ordinary Space focus.
+static enum space_op_error space_manager_carry_window(uint32_t wid, uint32_t did, uint64_t sid)
+{
+    int mode;
+    if (!CoreDockSendDragWindowMessage || !SLSGetSymbolicHotKeyValue ||
+        !SLSIsSymbolicHotKeyEnabled || !SLSSetSymbolicHotKeyEnabled || !SLSGetGlobalHotKeyOperatingMode ||
+        IsSecureEventInputEnabled() || SLSGetGlobalHotKeyOperatingMode(g_connection, &mode) != kCGErrorSuccess || mode) {
+        return SPACE_OP_ERROR_DESKTOP_SHORTCUT;
+    }
+
+    int desktop = space_manager_space_index(sid, true);
+    if (desktop < 1 || desktop > 16) return SPACE_OP_ERROR_INVALID_DST;
+
+    int key = 118 + desktop - 1; // Symbolic hotkeys for Desktop 1 through 16.
+    CGKeyCode code;
+    uint32_t flags;
+    // Never dispatch arbitrary app commands or recursively invoke the triggering hotkey.
+    if (SLSGetSymbolicHotKeyValue(key, NULL, &code, &flags) != kCGErrorSuccess ||
+        (flags & ~kCGEventFlagMaskShift) != kCGEventFlagMaskControl ||
+        code < kVK_ANSI_1 || code > kVK_ANSI_0 || code == kVK_ANSI_Equal || code == kVK_ANSI_Minus) {
+        return SPACE_OP_ERROR_DESKTOP_SHORTCUT;
+    }
+
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+    if (!source) return SPACE_OP_ERROR_DESKTOP_SHORTCUT;
+    CGEventRef down = CGEventCreateKeyboardEvent(source, code, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(source, code, false);
+    CFRelease(source);
+
+    enum space_op_error result = SPACE_OP_ERROR_DESKTOP_SHORTCUT;
+    if (!down || !up) goto out;
+    CGEventSetFlags(down, flags);
+    // Repeating the shortcut flags on key-up leaves synthetic Control held.
+    CGEventSetFlags(up, CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState));
+
+    if (g_mouse_state.window || g_mouse_state.current_action != MOUSE_MODE_NONE ||
+        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
+        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight)) {
+        result = SPACE_OP_ERROR_MOUSE_ACTIVE;
+        goto out;
+    }
+
+    bool enable = !SLSIsSymbolicHotKeyEnabled(key);
+    if (enable && SLSSetSymbolicHotKeyEnabled(key, true) != kCGErrorSuccess) goto out;
+
+    if (!SLSIsSymbolicHotKeyEnabled(key)) goto restore;
+
+    result = SPACE_OP_ERROR_WINDOW_MOVE;
+    if (CoreDockSendDragWindowMessage(1, wid) != noErr) goto restore;
+
+    CGEventPost(kCGHIDEventTap, down);
+    CGEventPost(kCGHIDEventTap, up);
+    bool arrived = workspace_wait_for_space(did, sid);
+    if (CoreDockSendDragWindowMessage(2, wid) != noErr) {
+        result = SPACE_OP_ERROR_DRAG_CLEANUP;
+    } else if (arrived && window_is_only_on_space(wid, sid)) {
+        result = SPACE_OP_ERROR_SUCCESS;
+    }
+
+restore:
+    if (enable && SLSSetSymbolicHotKeyEnabled(key, false) != kCGErrorSuccess) result = SPACE_OP_ERROR_DRAG_CLEANUP;
+
+out:
+    if (down) CFRelease(down);
+    if (up) CFRelease(up);
+    return result;
+}
+
+enum space_op_error space_manager_move_window_and_follow(struct window *window, uint64_t src_sid, uint64_t dst_sid)
+{
+    if (scripting_addition_move_window_to_space(dst_sid, window->id)) return SPACE_OP_ERROR_SUCCESS;
+
+    uint32_t did = space_display_id(src_sid);
+    if (!did || display_space_id(did) != src_sid || !space_is_user(src_sid) ||
+        mission_control_is_active() || display_manager_display_is_animating(did) ||
+        window_manager_focused_window(&g_window_manager) != window || !window_can_move(window) ||
+        window->application->is_hidden || window_check_flag(window, WINDOW_MINIMIZE | WINDOW_FULLSCREEN | WINDOW_STICKY) ||
+        !window_is_only_on_space(window->id, src_sid)) return SPACE_OP_ERROR_INVALID_SRC;
+
+    if (space_display_id(dst_sid) != did || !space_is_user(dst_sid)) return SPACE_OP_ERROR_INVALID_DST;
+    return space_manager_carry_window(window->id, did, dst_sid);
 }
 
 static inline uint64_t space_manager_find_first_user_space_for_display(uint32_t did)

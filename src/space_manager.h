@@ -44,6 +44,10 @@ enum space_op_error
     SPACE_OP_ERROR_SCRIPTING_ADDITION   = 10,
     SPACE_OP_ERROR_GESTURE              = 11,
     SPACE_OP_ERROR_FOCUS_TIMEOUT        = 12,
+    SPACE_OP_ERROR_DESKTOP_SHORTCUT     = 13,
+    SPACE_OP_ERROR_WINDOW_MOVE          = 14,
+    SPACE_OP_ERROR_DRAG_CLEANUP         = 15,
+    SPACE_OP_ERROR_MOUSE_ACTIVE         = 16,
 };
 
 bool space_manager_query_space(FILE *rsp, uint64_t sid, uint64_t flags);
@@ -92,6 +96,7 @@ bool space_manager_rotate_space(struct space_manager *sm, uint64_t sid, int degr
 bool space_manager_mirror_space(struct space_manager *sm, uint64_t sid, enum window_node_split axis);
 void space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count);
 void space_manager_move_window_to_space(uint64_t sid, struct window *window);
+enum space_op_error space_manager_move_window_and_follow(struct window *window, uint64_t src_sid, uint64_t dst_sid);
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid);
 enum space_op_error space_manager_focus_space(uint64_t sid);
 enum space_op_error space_manager_switch_space(uint64_t sid);

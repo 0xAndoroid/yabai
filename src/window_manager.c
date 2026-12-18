@@ -121,7 +121,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
     if (effects->sid || effects->did) {
         if (!window_is_fullscreen(window) && !space_is_fullscreen(window_space(window->id))) {
             uint64_t sid = effects->sid ? effects->sid : display_space_id(effects->did);
-            window_manager_send_window_to_space(sm, wm, window, sid, true);
+            window_manager_send_window_to_space(sm, wm, window, sid, WINDOW_SEND_BY_RULE);
             if (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE) || effects->fullscreen == RULE_PROP_ON) {
                 space_manager_focus_space(sid);
             }
@@ -2184,14 +2184,20 @@ bool window_manager_close_window(struct window *window)
     return true;
 }
 
-void window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, bool moved_by_rule)
+enum space_op_error window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, enum window_send_mode mode)
 {
     TIME_FUNCTION;
 
     uint64_t src_sid = window_space(window->id);
-    if (src_sid == dst_sid) return;
+    if (src_sid == dst_sid) return SPACE_OP_ERROR_SUCCESS;
 
-    if ((space_is_visible(src_sid) && (moved_by_rule || wm->focused_window_id == window->id))) {
+    bool follow = false;
+    if (@available(macOS 27.3, *)) follow = mode == WINDOW_SEND_AND_FOLLOW;
+
+    if (follow) {
+        enum space_op_error result = space_manager_move_window_and_follow(window, src_sid, dst_sid);
+        if (result != SPACE_OP_ERROR_SUCCESS) return result;
+    } else if (space_is_visible(src_sid) && (mode == WINDOW_SEND_BY_RULE || wm->focused_window_id == window->id)) {
         struct window *next = window_manager_find_window_on_space_by_rank_filtering_window(wm, src_sid, 1, window->id);
         if (next) {
             window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
@@ -2207,13 +2213,15 @@ void window_manager_send_window_to_space(struct space_manager *sm, struct window
         window_manager_purify_window(wm, window);
     }
 
-    space_manager_move_window_to_space(dst_sid, window);
+    if (!follow) space_manager_move_window_to_space(dst_sid, window);
     SLSSpaceSetFrontPSN(g_connection, dst_sid, window->application->psn);
 
     if (window_manager_should_manage_window(window)) {
         struct view *view = space_manager_tile_window_on_space(sm, window, dst_sid);
         window_manager_add_managed_window(wm, window, view);
     }
+
+    return SPACE_OP_ERROR_SUCCESS;
 }
 
 enum window_op_error window_manager_apply_grid(struct space_manager *sm, struct window_manager *wm, struct window *window, unsigned r, unsigned c, unsigned x, unsigned y, unsigned w, unsigned h)

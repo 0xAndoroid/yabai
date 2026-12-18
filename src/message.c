@@ -2146,16 +2146,30 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 if (space_is_fullscreen(sid)) {
                     daemon_fail(rsp, "can not move window to a macOS fullscreen space!\n");
                 } else {
-                    window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, sid, false);
+                    window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, sid, WINDOW_SEND);
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_SPACE)) {
             struct selector selector = parse_space_selector(rsp, &message, space_manager_active_space(), false);
-            if (selector.did_parse && selector.sid) {
-                if (space_is_fullscreen(selector.sid)) {
-                    daemon_fail(rsp, "can not move window to a macOS fullscreen space!\n");
-                } else {
-                    window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, selector.sid, false);
+            char *next = message;
+            bool follow = token_equals(get_token(&next), COMMAND_WINDOW_FOCUS) && !*next;
+            if (!selector.did_parse || !selector.sid) {
+                if (follow) return;
+            } else if (space_is_fullscreen(selector.sid)) {
+                daemon_fail(rsp, "can not move window to a macOS fullscreen space!\n");
+                if (follow) return;
+            } else {
+                enum window_send_mode mode = follow ? WINDOW_SEND_AND_FOLLOW : WINDOW_SEND;
+                enum space_op_error result = window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, selector.sid, mode);
+                if (result != SPACE_OP_ERROR_SUCCESS) {
+                    const char *reason = result == SPACE_OP_ERROR_INVALID_SRC ? "expected a focused movable window on the current desktop" :
+                                         result == SPACE_OP_ERROR_INVALID_DST ? "expected desktop 1-16 on the same display" :
+                                         result == SPACE_OP_ERROR_MOUSE_ACTIVE ? "a mouse operation is active" :
+                                         result == SPACE_OP_ERROR_DESKTOP_SHORTCUT ? "expected an available Control-digit desktop shortcut (Shift optional)" :
+                                         result == SPACE_OP_ERROR_DRAG_CLEANUP ? "could not release the Dock drag or restore the shortcut" :
+                                         "Dock did not move the window to the requested desktop";
+                    daemon_fail(rsp, "could not move window %u to space %.*s: %s.\n", acting_window->id, selector.token.length, selector.token.text, reason);
+                    return;
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_SWAP)) {
