@@ -110,6 +110,13 @@ err:
     return space_list;
 }
 
+bool window_is_only_on_space(uint32_t wid, uint64_t sid)
+{
+    int count;
+    uint64_t *spaces = window_space_list(wid, &count);
+    return spaces && count == 1 && spaces[0] == sid;
+}
+
 static inline const char *window_layer(int level)
 {
     if (level == g_layer_below_window_level)  return layer_str[LAYER_BELOW];

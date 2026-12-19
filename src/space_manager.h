@@ -1,6 +1,8 @@
 #ifndef SPACE_MANAGER
 #define SPACE_MANAGER
 
+enum window_send_mode;
+
 struct space_label
 {
     uint64_t sid;
@@ -96,7 +98,7 @@ bool space_manager_rotate_space(struct space_manager *sm, uint64_t sid, int degr
 bool space_manager_mirror_space(struct space_manager *sm, uint64_t sid, enum window_node_split axis);
 void space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count);
 void space_manager_move_window_to_space(uint64_t sid, struct window *window);
-enum space_op_error space_manager_move_window_and_follow(struct window *window, uint64_t src_sid, uint64_t dst_sid);
+enum space_op_error space_manager_carry_window_to_space(struct window *window, uint64_t src_sid, uint64_t dst_sid, enum window_send_mode mode, bool *moved);
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid);
 enum space_op_error space_manager_focus_space(uint64_t sid);
 enum space_op_error space_manager_switch_space(uint64_t sid);

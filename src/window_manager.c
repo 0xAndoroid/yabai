@@ -118,11 +118,17 @@ void window_manager_apply_manage_rule_effects_to_window(struct space_manager *sm
 
 void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struct window_manager *wm, struct window *window, struct rule_effects *effects)
 {
+    enum space_op_error result = SPACE_OP_ERROR_SUCCESS;
     if (effects->sid || effects->did) {
-        if (!window_is_fullscreen(window) && !space_is_fullscreen(window_space(window->id))) {
+        if (@available(macOS 27.3, *)) window_set_rule_flag(window, WINDOW_RULE_SPACE);
+        if (window_is_fullscreen(window) || space_is_fullscreen(window_space(window->id))) {
+            result = SPACE_OP_ERROR_INVALID_SRC;
+        } else {
             uint64_t sid = effects->sid ? effects->sid : display_space_id(effects->did);
-            window_manager_send_window_to_space(sm, wm, window, sid, WINDOW_SEND_BY_RULE);
-            if (rule_effects_check_flag(effects, RULE_FOLLOW_SPACE) || effects->fullscreen == RULE_PROP_ON) {
+            bool follow_space = rule_effects_check_flag(effects, RULE_FOLLOW_SPACE) || effects->fullscreen == RULE_PROP_ON;
+            enum window_send_mode mode = follow_space ? WINDOW_SEND_BY_RULE_AND_FOLLOW : WINDOW_SEND_BY_RULE;
+            result = window_manager_send_window_to_space(sm, wm, window, sid, mode);
+            if (result == SPACE_OP_ERROR_SUCCESS && follow_space && space_manager_active_space() != sid) {
                 space_manager_focus_space(sid);
             }
         }
@@ -151,7 +157,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
         window_manager_set_opacity(wm, window, effects->opacity);
     }
 
-    if (effects->fullscreen == RULE_PROP_ON) {
+    if (result == SPACE_OP_ERROR_SUCCESS && effects->fullscreen == RULE_PROP_ON) {
         AXUIElementSetAttributeValue(window->ref, kAXFullscreenAttribute, kCFBooleanTrue);
         window_set_rule_flag(window, WINDOW_RULE_FULLSCREEN);
     }
@@ -2189,15 +2195,37 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
     TIME_FUNCTION;
 
     uint64_t src_sid = window_space(window->id);
-    if (src_sid == dst_sid) return SPACE_OP_ERROR_SUCCESS;
+    bool by_rule = mode == WINDOW_SEND_BY_RULE || mode == WINDOW_SEND_BY_RULE_AND_FOLLOW;
+    bool carry = false;
+    if (@available(macOS 27.3, *)) carry = mode != WINDOW_SEND;
 
-    bool follow = false;
-    if (@available(macOS 27.3, *)) follow = mode == WINDOW_SEND_AND_FOLLOW;
+    if (src_sid == dst_sid) {
+        // A sticky window can list the target first without being placed there.
+        if (carry && by_rule && (!dst_sid || !window_is_only_on_space(window->id, dst_sid))) return SPACE_OP_ERROR_INVALID_SRC;
+        return SPACE_OP_ERROR_SUCCESS;
+    }
 
-    if (follow) {
-        enum space_op_error result = space_manager_move_window_and_follow(window, src_sid, dst_sid);
-        if (result != SPACE_OP_ERROR_SUCCESS) return result;
-    } else if (space_is_visible(src_sid) && (mode == WINDOW_SEND_BY_RULE || wm->focused_window_id == window->id)) {
+    enum space_op_error result = SPACE_OP_ERROR_SUCCESS;
+    bool handoff;
+    bool restore_focus = false;
+    if (carry) {
+        bool was_front = by_rule && application_is_frontmost(window->application) &&
+                         (application_focused_window(window->application) == window->id || wm->focused_window_id == window->id ||
+                          !application_focused_window(window->application));
+        bool moved;
+        result = space_manager_carry_window_to_space(window, src_sid, dst_sid, mode, &moved);
+        if (!moved) return result;
+
+        handoff = mode == WINDOW_SEND_BY_RULE && space_manager_active_space() == src_sid &&
+                  application_is_frontmost(window->application) &&
+                  (application_focused_window(window->application) == window->id || wm->focused_window_id == window->id);
+        restore_focus = result == SPACE_OP_ERROR_SUCCESS &&
+                        (mode == WINDOW_SEND_BY_RULE_AND_FOLLOW || (mode == WINDOW_SEND_BY_RULE && was_front));
+    } else {
+        handoff = space_is_visible(src_sid) && (by_rule || wm->focused_window_id == window->id);
+    }
+
+    if (handoff) {
         struct window *next = window_manager_find_window_on_space_by_rank_filtering_window(wm, src_sid, 1, window->id);
         if (next) {
             window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
@@ -2213,7 +2241,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         window_manager_purify_window(wm, window);
     }
 
-    if (!follow) space_manager_move_window_to_space(dst_sid, window);
+    if (!carry) space_manager_move_window_to_space(dst_sid, window);
     SLSSpaceSetFrontPSN(g_connection, dst_sid, window->application->psn);
 
     if (window_manager_should_manage_window(window)) {
@@ -2221,7 +2249,19 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         window_manager_add_managed_window(wm, window, view);
     }
 
-    return SPACE_OP_ERROR_SUCCESS;
+    // Dock activates the destination's prior front PSN (often Finder on an empty Desktop)
+    // on carry arrival; restore activation when rule follow or origin==dst kept us there.
+    if (restore_focus && space_manager_active_space() == dst_sid &&
+        __sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id) &&
+        !application_is_hidden(window->application) && !window_is_minimized(window) &&
+        window_is_only_on_space(window->id, dst_sid) && !mission_control_is_active() &&
+        !g_mouse_state.window && g_mouse_state.current_action == MOUSE_MODE_NONE &&
+        !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) &&
+        !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight)) {
+        window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
+    }
+
+    return result;
 }
 
 enum window_op_error window_manager_apply_grid(struct space_manager *sm, struct window_manager *wm, struct window *window, unsigned r, unsigned c, unsigned x, unsigned y, unsigned w, unsigned h)
@@ -2308,7 +2348,9 @@ void window_manager_make_window_floating(struct space_manager *sm, struct window
 
         if (!window_check_flag(window, WINDOW_STICKY)) {
             if ((window_manager_should_manage_window(window)) && (!window_manager_find_managed_window(wm, window))) {
-                struct view *view = space_manager_tile_window_on_space(sm, window, space_manager_active_space());
+                uint64_t sid = window_space(window->id);
+                if (!sid || !space_is_user(sid)) return;
+                struct view *view = space_manager_tile_window_on_space(sm, window, sid);
                 window_manager_add_managed_window(wm, window, view);
             }
         }

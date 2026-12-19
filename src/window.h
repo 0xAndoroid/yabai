@@ -132,7 +132,8 @@ enum window_rule_flag
     WINDOW_RULE_MANAGED    = 0x01,
     WINDOW_RULE_FULLSCREEN = 0x02,
     WINDOW_RULE_MFF        = 0x04,
-    WINDOW_RULE_MFF_VALUE  = 0x08
+    WINDOW_RULE_MFF_VALUE  = 0x08,
+    WINDOW_RULE_SPACE      = 0x10
 };
 
 static inline bool window_check_flag(struct window *w, enum window_flag x) { return w->flags & x; }
@@ -146,6 +147,7 @@ static inline void window_set_rule_flag(struct window *w, enum window_rule_flag 
 CFStringRef window_display_uuid(uint32_t wid);
 uint32_t window_display_id(uint32_t wid);
 uint64_t window_space(uint32_t wid);
+bool window_is_only_on_space(uint32_t wid, uint64_t sid);
 uint64_t *window_space_list(uint32_t wid, int *count);
 void window_unknown_serialize(FILE *rsp, uint32_t wid, uint64_t flags);
 void window_serialize(FILE *rsp, struct window *window, uint64_t flags);

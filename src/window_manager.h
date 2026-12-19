@@ -26,8 +26,9 @@ enum window_op_error
 enum window_send_mode
 {
     WINDOW_SEND,
-    WINDOW_SEND_BY_RULE,
     WINDOW_SEND_AND_FOLLOW,
+    WINDOW_SEND_BY_RULE,
+    WINDOW_SEND_BY_RULE_AND_FOLLOW,
 };
 
 enum purify_mode

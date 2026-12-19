@@ -711,71 +711,86 @@ void space_manager_move_window_to_space(uint64_t sid, struct window *window)
     }
 }
 
-static bool window_is_only_on_space(uint32_t wid, uint64_t sid)
+struct desktop_shortcut
 {
-    int count;
-    uint64_t *spaces = window_space_list(wid, &count);
-    return spaces && count == 1 && spaces[0] == sid;
+    int key;
+    CGKeyCode code;
+    uint32_t flags;
+};
+
+static bool space_manager_swipe_space(uint32_t did, uint64_t sid);
+
+static bool space_manager_mouse_idle(void)
+{
+    return !g_mouse_state.window && g_mouse_state.current_action == MOUSE_MODE_NONE &&
+           !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) &&
+           !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight);
 }
 
-// On 27.3 WindowManager rejects bridged moves. Dock carries a dragged window
-// on a Desktop shortcut, but ignores the swipes used by ordinary Space focus.
-static enum space_op_error space_manager_carry_window(uint32_t wid, uint32_t did, uint64_t sid)
+static enum space_op_error space_manager_desktop_shortcut(uint64_t sid, struct desktop_shortcut *shortcut)
 {
     int mode;
-    if (!CoreDockSendDragWindowMessage || !SLSGetSymbolicHotKeyValue ||
-        !SLSIsSymbolicHotKeyEnabled || !SLSSetSymbolicHotKeyEnabled || !SLSGetGlobalHotKeyOperatingMode ||
-        IsSecureEventInputEnabled() || SLSGetGlobalHotKeyOperatingMode(g_connection, &mode) != kCGErrorSuccess || mode) {
+    if (!SLSGetSymbolicHotKeyValue || !SLSIsSymbolicHotKeyEnabled || !SLSSetSymbolicHotKeyEnabled ||
+        !SLSGetGlobalHotKeyOperatingMode || IsSecureEventInputEnabled() ||
+        SLSGetGlobalHotKeyOperatingMode(g_connection, &mode) != kCGErrorSuccess || mode) {
         return SPACE_OP_ERROR_DESKTOP_SHORTCUT;
     }
 
     int desktop = space_manager_space_index(sid, true);
     if (desktop < 1 || desktop > 16) return SPACE_OP_ERROR_INVALID_DST;
 
-    int key = 118 + desktop - 1; // Symbolic hotkeys for Desktop 1 through 16.
-    CGKeyCode code;
-    uint32_t flags;
+    shortcut->key = 118 + desktop - 1; // Symbolic hotkeys for Desktop 1 through 16.
     // Never dispatch arbitrary app commands or recursively invoke the triggering hotkey.
-    if (SLSGetSymbolicHotKeyValue(key, NULL, &code, &flags) != kCGErrorSuccess ||
-        (flags & ~kCGEventFlagMaskShift) != kCGEventFlagMaskControl ||
-        code < kVK_ANSI_1 || code > kVK_ANSI_0 || code == kVK_ANSI_Equal || code == kVK_ANSI_Minus) {
+    if (SLSGetSymbolicHotKeyValue(shortcut->key, NULL, &shortcut->code, &shortcut->flags) != kCGErrorSuccess ||
+        (shortcut->flags & ~kCGEventFlagMaskShift) != kCGEventFlagMaskControl ||
+        shortcut->code < kVK_ANSI_1 || shortcut->code > kVK_ANSI_0 ||
+        shortcut->code == kVK_ANSI_Equal || shortcut->code == kVK_ANSI_Minus) {
         return SPACE_OP_ERROR_DESKTOP_SHORTCUT;
     }
+    return SPACE_OP_ERROR_SUCCESS;
+}
 
+// On 27.3 WindowManager rejects bridged moves. Dock carries a dragged window
+// on a Desktop shortcut, but ignores the swipes used by ordinary Space focus.
+static enum space_op_error space_manager_send_desktop_shortcut(uint32_t did, uint64_t sid, struct desktop_shortcut shortcut, uint32_t wid, bool *moved)
+{
     CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
     if (!source) return SPACE_OP_ERROR_DESKTOP_SHORTCUT;
-    CGEventRef down = CGEventCreateKeyboardEvent(source, code, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(source, code, false);
+    CGEventRef down = CGEventCreateKeyboardEvent(source, shortcut.code, true);
+    CGEventRef up = CGEventCreateKeyboardEvent(source, shortcut.code, false);
     CFRelease(source);
 
     enum space_op_error result = SPACE_OP_ERROR_DESKTOP_SHORTCUT;
     if (!down || !up) goto out;
-    CGEventSetFlags(down, flags);
+    CGEventSetFlags(down, shortcut.flags);
     // Repeating the shortcut flags on key-up leaves synthetic Control held.
     CGEventSetFlags(up, CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState));
 
-    if (g_mouse_state.window || g_mouse_state.current_action != MOUSE_MODE_NONE ||
-        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
-        CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight)) {
+    if (!space_manager_mouse_idle()) {
         result = SPACE_OP_ERROR_MOUSE_ACTIVE;
         goto out;
     }
 
+    int key = shortcut.key;
     bool enable = !SLSIsSymbolicHotKeyEnabled(key);
     if (enable && SLSSetSymbolicHotKeyEnabled(key, true) != kCGErrorSuccess) goto out;
-
     if (!SLSIsSymbolicHotKeyEnabled(key)) goto restore;
 
-    result = SPACE_OP_ERROR_WINDOW_MOVE;
-    if (CoreDockSendDragWindowMessage(1, wid) != noErr) goto restore;
+    if (wid) {
+        result = SPACE_OP_ERROR_WINDOW_MOVE;
+        if (CoreDockSendDragWindowMessage(1, wid) != noErr) goto restore;
+    }
 
     CGEventPost(kCGHIDEventTap, down);
     CGEventPost(kCGHIDEventTap, up);
     bool arrived = workspace_wait_for_space(did, sid);
-    if (CoreDockSendDragWindowMessage(2, wid) != noErr) {
-        result = SPACE_OP_ERROR_DRAG_CLEANUP;
-    } else if (arrived && window_is_only_on_space(wid, sid)) {
-        result = SPACE_OP_ERROR_SUCCESS;
+    if (wid) {
+        OSStatus release = CoreDockSendDragWindowMessage(2, wid);
+        *moved = arrived && window_is_only_on_space(wid, sid);
+        if (release != noErr) result = SPACE_OP_ERROR_DRAG_CLEANUP;
+        else if (*moved) result = SPACE_OP_ERROR_SUCCESS;
+    } else {
+        result = arrived ? SPACE_OP_ERROR_SUCCESS : SPACE_OP_ERROR_FOCUS_TIMEOUT;
     }
 
 restore:
@@ -787,19 +802,105 @@ out:
     return result;
 }
 
-enum space_op_error space_manager_move_window_and_follow(struct window *window, uint64_t src_sid, uint64_t dst_sid)
+static bool space_manager_user_desktop(uint32_t did, uint64_t sid)
 {
-    if (scripting_addition_move_window_to_space(dst_sid, window->id)) return SPACE_OP_ERROR_SUCCESS;
+    return sid && space_display_id(sid) == did && space_is_user(sid);
+}
+
+static enum space_op_error space_manager_switch_passively(uint32_t did, uint64_t from_sid, uint64_t to_sid)
+{
+    if (display_space_id(did) != from_sid || !space_manager_user_desktop(did, to_sid) ||
+        mission_control_is_active() || display_manager_display_is_animating(did)) return SPACE_OP_ERROR_INVALID_SRC;
+    if (!space_manager_mouse_idle()) return SPACE_OP_ERROR_MOUSE_ACTIVE;
+
+    // HID swipes act on the display under the pointer. Never warp it for a rule.
+    if (display_manager_cursor_display_id() != did) {
+        struct desktop_shortcut shortcut;
+        enum space_op_error result = space_manager_desktop_shortcut(to_sid, &shortcut);
+        if (result != SPACE_OP_ERROR_SUCCESS) return result;
+        return space_manager_send_desktop_shortcut(did, to_sid, shortcut, 0, NULL);
+    }
+
+    if (!space_manager_swipe_space(did, to_sid)) return SPACE_OP_ERROR_GESTURE;
+    return workspace_wait_for_space(did, to_sid) ? SPACE_OP_ERROR_SUCCESS : SPACE_OP_ERROR_FOCUS_TIMEOUT;
+}
+
+static enum space_op_error space_manager_prepare_carry(struct window *window, uint32_t did, uint64_t src_sid, uint64_t dst_sid,
+                                                       uint64_t origin_sid, enum window_send_mode mode, struct desktop_shortcut *shortcut)
+{
+    if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id) ||
+        !space_manager_user_desktop(did, src_sid) || !space_manager_user_desktop(did, origin_sid) ||
+        window_check_flag(window, WINDOW_MINIMIZE | WINDOW_FULLSCREEN | WINDOW_STICKY)) return SPACE_OP_ERROR_INVALID_SRC;
+    if (!space_manager_user_desktop(did, dst_sid)) return SPACE_OP_ERROR_INVALID_DST;
+
+    if (mode == WINDOW_SEND_AND_FOLLOW) {
+        if (origin_sid != src_sid || window_manager_focused_window(&g_window_manager) != window ||
+            !window_can_move(window) || window->application->is_hidden) return SPACE_OP_ERROR_INVALID_SRC;
+    } else {
+        if (!window->is_root || !window_is_standard(window) || !window_level_is_standard(window) ||
+            !window_ax_can_move(window) || application_is_hidden(window->application) ||
+            window_is_minimized(window) || window_is_fullscreen(window) || window_is_sticky(window->id)) return SPACE_OP_ERROR_INVALID_SRC;
+    }
+
+    if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id) ||
+        !window_is_only_on_space(window->id, src_sid) || display_space_id(did) != origin_sid ||
+        mission_control_is_active() || display_manager_display_is_animating(did)) return SPACE_OP_ERROR_INVALID_SRC;
+    if (!space_manager_mouse_idle()) return SPACE_OP_ERROR_MOUSE_ACTIVE;
+    return space_manager_desktop_shortcut(dst_sid, shortcut);
+}
+
+enum space_op_error space_manager_carry_window_to_space(struct window *window, uint64_t src_sid, uint64_t dst_sid, enum window_send_mode mode, bool *moved)
+{
+    *moved = scripting_addition_move_window_to_space(dst_sid, window->id);
+    if (*moved) return SPACE_OP_ERROR_SUCCESS;
+    if ([NSThread isMainThread]) return SPACE_OP_ERROR_INVALID_SRC;
+    if (!CoreDockSendDragWindowMessage) return SPACE_OP_ERROR_DESKTOP_SHORTCUT;
 
     uint32_t did = space_display_id(src_sid);
-    if (!did || display_space_id(did) != src_sid || !space_is_user(src_sid) ||
-        mission_control_is_active() || display_manager_display_is_animating(did) ||
-        window_manager_focused_window(&g_window_manager) != window || !window_can_move(window) ||
-        window->application->is_hidden || window_check_flag(window, WINDOW_MINIMIZE | WINDOW_FULLSCREEN | WINDOW_STICKY) ||
-        !window_is_only_on_space(window->id, src_sid)) return SPACE_OP_ERROR_INVALID_SRC;
+    if (!did) return SPACE_OP_ERROR_INVALID_SRC;
+    uint64_t origin_sid = display_space_id(did);
+    uint32_t cursor_did = display_manager_cursor_display_id();
+    struct window *peer = NULL;
+    if (mode == WINDOW_SEND_BY_RULE && cursor_did && cursor_did != did) {
+        peer = window_manager_focused_window(&g_window_manager);
+        if (peer && window_display_id(peer->id) != cursor_did) peer = NULL;
+    }
 
-    if (space_display_id(dst_sid) != did || !space_is_user(dst_sid)) return SPACE_OP_ERROR_INVALID_DST;
-    return space_manager_carry_window(window->id, did, dst_sid);
+    struct desktop_shortcut shortcut;
+    enum space_op_error result = space_manager_prepare_carry(window, did, src_sid, dst_sid, origin_sid, mode, &shortcut);
+    if (result != SPACE_OP_ERROR_SUCCESS) return result;
+
+    bool return_to_origin = mode == WINDOW_SEND_BY_RULE && origin_sid != dst_sid;
+    if (return_to_origin && cursor_did != did) {
+        struct desktop_shortcut back;
+        result = space_manager_desktop_shortcut(origin_sid, &back);
+        if (result != SPACE_OP_ERROR_SUCCESS) return result;
+    }
+
+    // Dock needs a transition into the destination, even for a background window.
+    if (origin_sid == dst_sid) {
+        result = space_manager_switch_passively(did, origin_sid, src_sid);
+        if (result != SPACE_OP_ERROR_SUCCESS) return result;
+        result = space_manager_prepare_carry(window, did, src_sid, dst_sid, src_sid, mode, &shortcut);
+        if (result != SPACE_OP_ERROR_SUCCESS) return result;
+    }
+
+    result = space_manager_send_desktop_shortcut(did, dst_sid, shortcut, window->id, moved);
+    if (result == SPACE_OP_ERROR_SUCCESS && *moved && return_to_origin) {
+        result = space_manager_switch_passively(did, dst_sid, origin_sid);
+    }
+
+    // Even a bare Desktop shortcut can activate Finder on the switching display.
+    // Restore only the displaced peer, without a raise, synthetic click or warp.
+    if (peer && *moved && result == SPACE_OP_ERROR_SUCCESS &&
+        __sync_bool_compare_and_swap(&peer->id_ptr, &peer->id, &peer->id) &&
+        !application_is_hidden(peer->application) && !window_is_minimized(peer) &&
+        window_is_only_on_space(peer->id, display_space_id(cursor_did)) &&
+        display_manager_cursor_display_id() == cursor_did && space_manager_active_space() == origin_sid &&
+        !mission_control_is_active() && space_manager_mouse_idle()) {
+        _SLPSSetFrontProcessWithOptions(&peer->application->psn, peer->id, kCPSUserGenerated);
+    }
+    return result;
 }
 
 static inline uint64_t space_manager_find_first_user_space_for_display(uint32_t did)
@@ -1065,24 +1166,13 @@ failed:
     return NULL;
 }
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
+static bool space_manager_swipe_space(uint32_t did, uint64_t sid)
 {
-    int cur_index = space_manager_mission_control_index(display_space_id(new_did));
-    int new_index = space_manager_mission_control_index(new_sid);
-
+    int cur_index = space_manager_mission_control_index(display_space_id(did));
+    int new_index = space_manager_mission_control_index(sid);
+    if (!cur_index || !new_index) return false;
     int count = abs(new_index - cur_index);
-    if (count == 0) {
-        display_manager_focus_display(new_did, new_sid);
-        return true;
-    }
-
-    CGPoint point = display_center(new_did);
-    uint32_t cur_did = display_manager_cursor_display_id();
-
-    bool focus_display = cur_did != new_did;
-    if (focus_display) CGWarpMouseCursorPosition(point);
+    if (count == 0) return true;
 
     //
     // NOTE(asmvik): MacOS does not have an API that allows for space activation.
@@ -1119,6 +1209,23 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
         CFRelease(began);
         CFRelease(ended);
     }
+
+    return true;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
+{
+    if (display_space_id(new_did) == new_sid) {
+        display_manager_focus_display(new_did, new_sid);
+        return true;
+    }
+
+    CGPoint point = display_center(new_did);
+    bool focus_display = display_manager_cursor_display_id() != new_did;
+    if (focus_display) CGWarpMouseCursorPosition(point);
+    if (!space_manager_swipe_space(new_did, new_sid)) return false;
 
     if (focus_display) {
         display_manager_set_active_display_id(new_did);

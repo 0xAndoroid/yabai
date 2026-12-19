@@ -70,6 +70,16 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
     }
 }
 
+static uint64_t window_origin_space(struct window *window)
+{
+    // A rejected placement must not create a tile on the focused or cursor display.
+    if (window_check_rule_flag(window, WINDOW_RULE_SPACE) || g_window_manager.window_origin_mode == WINDOW_ORIGIN_DEFAULT) {
+        return window_space(window->id);
+    }
+    if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_FOCUSED) return g_space_manager.current_space_id;
+    return space_manager_cursor_space();
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 static EVENT_HANDLER(APPLICATION_LAUNCHED)
@@ -176,17 +186,6 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     struct window **window_list = window_manager_add_application_windows(&g_space_manager, &g_window_manager, application, &window_count);
     uint32_t prev_window_id = g_window_manager.focused_window_id;
 
-    uint64_t sid;
-    bool default_origin = g_window_manager.window_origin_mode == WINDOW_ORIGIN_DEFAULT;
-
-    if (!default_origin) {
-        if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_FOCUSED) {
-            sid = g_space_manager.current_space_id;
-        } else /* if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_CURSOR) */ {
-            sid = space_manager_cursor_space();
-        }
-    }
-
     int view_count = 0;
     struct view **view_list = ts_alloc_list(struct view *, window_count);
 
@@ -194,7 +193,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         struct window *window = window_list[i];
 
         if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-            if (default_origin) sid = window_space(window->id);
+            uint64_t sid = window_origin_space(window);
 
             struct view *view = space_manager_find_view(&g_space_manager, sid);
             if (view->layout != VIEW_FLOAT) {
@@ -356,6 +355,8 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         return;
     }
 
+    if (!application_is_frontmost(application)) return;
+
     if (g_space_manager.skip_window_focus_animation) {
         uint64_t psn_sid = process_manager_active_space_for_psn(application->connection);
 
@@ -367,6 +368,12 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         }
 
         if (__atomic_load_n(&__pending_window_focus, __ATOMIC_RELAXED) == false) {
+            // Finder can be frontmost on an empty Desktop while the PSN lookup
+            // picks an unrelated window left on the source of a Dock carry.
+            if (@available(macOS 27.3, *)) {
+                uint32_t wid = application_focused_window(application);
+                if (!wid || window_space(wid) != psn_sid) psn_sid = 0;
+            }
             if (psn_sid && !space_is_visible(psn_sid)) {
                 SLSSpaceSetFrontPSN(g_connection, psn_sid, process->psn);
                 space_manager_focus_space_using_gesture(space_display_id(psn_sid), psn_sid);
@@ -577,16 +584,7 @@ static EVENT_HANDLER(WINDOW_CREATED)
     }
 
     if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-        uint64_t sid;
-
-        if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_DEFAULT) {
-            sid = window_space(window->id);
-        } else if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_FOCUSED) {
-            sid = g_space_manager.current_space_id;
-        } else /* if (g_window_manager.window_origin_mode == WINDOW_ORIGIN_CURSOR) */ {
-            sid = space_manager_cursor_space();
-        }
-
+        uint64_t sid = window_origin_space(window);
         struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, sid);
         window_manager_add_managed_window(&g_window_manager, window, view);
     }
@@ -654,7 +652,7 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
         return;
     }
 
-    if (!application_is_frontmost(window->application)) {
+    if (!application_is_frontmost(window->application) || application_focused_window(window->application) != window->id) {
         return;
     }
 
