@@ -1222,10 +1222,20 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
         return true;
     }
 
+    // A filtered swipe never posts SPACE_CHANGED, and not every caller waits for arrival.
+    uint64_t deadline = __atomic_load_n(&__synthesized_gesture_deadline, __ATOMIC_ACQUIRE);
+    uint64_t now = read_os_timer();
+    if (now < deadline || !__sync_bool_compare_and_swap(&__synthesized_gesture_deadline, deadline, now + read_os_freq())) {
+        return false;
+    }
+
     CGPoint point = display_center(new_did);
     bool focus_display = display_manager_cursor_display_id() != new_did;
     if (focus_display) CGWarpMouseCursorPosition(point);
-    if (!space_manager_swipe_space(new_did, new_sid)) return false;
+    if (!space_manager_swipe_space(new_did, new_sid)) {
+        __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
+        return false;
+    }
 
     if (focus_display) {
         display_manager_set_active_display_id(new_did);
@@ -1261,6 +1271,7 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
     } else if (!space_manager_focus_space_using_gesture(new_did, sid)) {
         return SPACE_OP_ERROR_GESTURE;
     } else if (workspace_is_macos_goldengate() && ![NSThread isMainThread] && !workspace_wait_for_space(new_did, sid)) {
+        __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
         return SPACE_OP_ERROR_FOCUS_TIMEOUT;
     }
 

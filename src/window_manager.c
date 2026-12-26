@@ -196,6 +196,7 @@ void window_manager_apply_manage_rules_to_window(struct space_manager *sm, struc
     }
 
     if (match) window_manager_apply_manage_rule_effects_to_window(sm, wm, window, &effects);
+    if (effects.scratchpad) free(effects.scratchpad);
 }
 
 void window_manager_apply_rules_to_window(struct space_manager *sm, struct window_manager *wm, struct window *window, char *window_title, char *window_role, char *window_subrole, bool one_shot_rules)
@@ -220,6 +221,7 @@ void window_manager_apply_rules_to_window(struct space_manager *sm, struct windo
     }
 
     if (match) window_manager_apply_rule_effects_to_window(sm, wm, window, &effects);
+    if (effects.scratchpad) free(effects.scratchpad);
 }
 
 void window_manager_set_focus_follows_mouse(struct window_manager *wm, enum ffm_mode mode)
@@ -1367,7 +1369,10 @@ static void window_manager_make_key_window(ProcessSerialNumber *window_psn, uint
     g_event_bytes[0x04] = 0xf8;
     g_event_bytes[0x3a] = 0x10;
     memcpy(g_event_bytes + 0x3c, &window_id, sizeof(uint32_t));
-    memset(g_event_bytes + 0x20, 0xff, 0x10);
+    memcpy(g_event_bytes + 0x14, "\x80\x84\x2e\xc1", 4);
+    memcpy(g_event_bytes + 0x1c, "\x80\x84\x2e\xc1", 4);
+    memcpy(g_event_bytes + 0x24, "\x80\x84\x2e\xc1", 4);
+    memcpy(g_event_bytes + 0x2c, "\x80\x84\x2e\xc1", 4);
 
     g_event_bytes[0x08] = 0x01;
     SLPSPostEventRecordTo(window_psn, g_event_bytes);
@@ -1776,13 +1781,14 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                     int app_window_list_len = ts_buf_len(app_window_list);
                     if (app_window_list_len == 0) break;
 
+                    bool matched = false;
+
                     memcpy(data+0xc, &element_id, sizeof(uint64_t));
                     AXUIElementRef element_ref = _AXUIElementCreateWithRemoteToken(data_ref);
 
                     const void *role = NULL;
                     AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
 
-                    bool matched = false;
                     if (role) {
                         if (CFEqual(role, kAXWindowRole)) {
                             uint32_t element_wid = ax_window_id(element_ref);
