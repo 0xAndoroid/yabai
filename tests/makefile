@@ -1,13 +1,13 @@
 .PHONY: clean build run all
 
-all: clean build run
+all: run
 
 clean:
 	rm -rf ./bin
 
-build:
+build: clean
 	mkdir -p ./bin
 	clang ./src/tests.m -o ./bin/tests -DTESTS -DPROFILE=1 -F/System/Library/PrivateFrameworks -framework Carbon -framework Cocoa -framework CoreServices -framework CoreVideo -framework IOKit -framework SkyLight
 
-run:
+run: build
 	./bin/tests
