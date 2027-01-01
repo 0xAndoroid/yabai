@@ -613,7 +613,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     if (flags & WINDOW_PROPERTY_CAN_MOVE) {
         if (did_output) fprintf(rsp, ",\n");
 
-        fprintf(rsp, "\t\"can-move\":%s", json_bool(window_can_move(window)));
+        fprintf(rsp, "\t\"can-move\":%s", json_bool(window_check_flag(window, WINDOW_MOVABLE)));
         did_output = true;
     }
 
@@ -779,15 +779,23 @@ CGRect window_ax_frame(struct window *window)
 
 bool window_ax_can_move(struct window *window)
 {
-    Boolean result;
-    if (AXUIElementIsAttributeSettable(window->ref, kAXPositionAttribute, &result) != kAXErrorSuccess) {
-        result = 0;
+    Boolean settable;
+    AXError error = AXUIElementIsAttributeSettable(window->ref, kAXPositionAttribute, &settable);
+    window->movability_pending = error == kAXErrorCannotComplete;
+    if (error != kAXErrorSuccess) return false;
+
+    if (settable) {
+        window_set_flag(window, WINDOW_MOVABLE);
+    } else {
+        window_clear_flag(window, WINDOW_MOVABLE);
     }
-    return result;
+    return settable;
 }
 
 bool window_can_move(struct window *window)
 {
+    // Fullscreen's cached answer can outlive a failed Desktop refresh.
+    if (window->movability_pending) window_ax_can_move(window);
     return window_check_flag(window, WINDOW_MOVABLE);
 }
 
@@ -809,13 +817,7 @@ void window_refresh_ax_state(struct window *window)
 {
     Boolean settable;
 
-    if (AXUIElementIsAttributeSettable(window->ref, kAXPositionAttribute, &settable) == kAXErrorSuccess) {
-        if (settable) {
-            window_set_flag(window, WINDOW_MOVABLE);
-        } else {
-            window_clear_flag(window, WINDOW_MOVABLE);
-        }
-    }
+    window_ax_can_move(window);
 
     if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &settable) == kAXErrorSuccess) {
         if (settable) {
@@ -1200,9 +1202,7 @@ struct window *window_create(struct application *application, AXUIElementRef win
         window_set_flag(window, WINDOW_MINIMIZE);
     }
 
-    if (window_ax_can_move(window)) {
-        window_set_flag(window, WINDOW_MOVABLE);
-    }
+    window_ax_can_move(window);
 
     if (window_ax_can_resize(window)) {
         window_set_flag(window, WINDOW_RESIZABLE);

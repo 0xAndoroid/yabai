@@ -836,7 +836,7 @@ static enum space_op_error space_manager_prepare_carry(struct window *window, ui
 
     if (mode == WINDOW_SEND_AND_FOLLOW) {
         if (origin_sid != src_sid || window_manager_focused_window(&g_window_manager) != window ||
-            !window_can_move(window) || window->application->is_hidden) return SPACE_OP_ERROR_INVALID_SRC;
+            !window_ax_can_move(window) || window->application->is_hidden) return SPACE_OP_ERROR_INVALID_SRC;
     } else {
         if (!window->is_root || !window_is_standard(window) || !window_level_is_standard(window) ||
             !window_ax_can_move(window) || application_is_hidden(window->application) ||

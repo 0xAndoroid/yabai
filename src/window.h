@@ -105,6 +105,7 @@ struct window
     CGRect windowed_target;
     enum window_ax_fullscreen ax_fullscreen;
     bool fullscreen_resize_sent;
+    bool movability_pending;
     bool is_root;
     bool is_eligible;
     uint8_t notification;
