@@ -247,6 +247,14 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     }
 }
 
+static int open_menu_count;
+
+static void close_application_menus(struct application *application)
+{
+    open_menu_count -= application->open_menu_count;
+    application->open_menu_count = 0;
+}
+
 static EVENT_HANDLER(APPLICATION_TERMINATED)
 {
     struct process *process = context;
@@ -259,6 +267,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
     event_signal_push(SIGNAL_APPLICATION_TERMINATED, application);
+    close_application_menus(application);
     window_manager_remove_application(&g_window_manager, application->pid);
 
     for (int i = 0; i < buf_len(g_window_manager.applications_to_refresh); ++i) {
@@ -383,7 +392,10 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
     }
 
     struct application *deactivated_application = window_manager_find_application(&g_window_manager, g_process_manager.front_pid);
-    if (deactivated_application) event_signal_push(SIGNAL_APPLICATION_DEACTIVATED, deactivated_application);
+    if (deactivated_application) {
+        if (deactivated_application != application) close_application_menus(deactivated_application);
+        event_signal_push(SIGNAL_APPLICATION_DEACTIVATED, deactivated_application);
+    }
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
     event_signal_push(SIGNAL_APPLICATION_ACTIVATED, application);
@@ -1320,6 +1332,7 @@ out:
 static EVENT_HANDLER(MOUSE_MOVED)
 {
     if (g_window_manager.ffm_mode == FFM_DISABLED) goto out;
+    if (open_menu_count)                          goto out;
     if (mission_control_is_active())               goto out;
 
     if (__atomic_load_n(&__pending_gesture, __ATOMIC_RELAXED)) goto out;
@@ -1533,30 +1546,24 @@ static EVENT_HANDLER(DOCK_DID_RESTART)
     event_signal_push(SIGNAL_DOCK_DID_RESTART, NULL);
 }
 
-static enum ffm_mode ffm_value;
-static int is_menu_open = 0;
-
 static EVENT_HANDLER(MENU_OPENED)
 {
     debug("%s\n", __FUNCTION__);
-    ++is_menu_open;
+    struct application *application = window_manager_find_application(&g_window_manager, (pid_t)(intptr_t) context);
+    if (!application) return;
 
-    if (is_menu_open == 1) {
-        ffm_value = g_window_manager.ffm_mode;
-        g_window_manager.ffm_mode = FFM_DISABLED;
-    }
+    ++application->open_menu_count;
+    ++open_menu_count;
 }
 
 static EVENT_HANDLER(MENU_CLOSED)
 {
     debug("%s\n", __FUNCTION__);
-    --is_menu_open;
+    struct application *application = window_manager_find_application(&g_window_manager, (pid_t)(intptr_t) context);
+    if (!application || !application->open_menu_count) return;
 
-    if (is_menu_open == 0) {
-        g_window_manager.ffm_mode = ffm_value;
-    } else if (is_menu_open < 0) {
-        is_menu_open = 0;
-    }
+    --application->open_menu_count;
+    --open_menu_count;
 }
 
 static EVENT_HANDLER(MENU_BAR_HIDDEN_CHANGED)

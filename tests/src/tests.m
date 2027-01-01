@@ -44,11 +44,40 @@ TEST_FUNC(view_zoom_layer,
     free(root.right);
 });
 
+TEST_FUNC(menu_focus_mode,
+{
+    struct application app = { .pid = 1 };
+    struct application other = { .pid = 2 };
+    table_init(&g_window_manager.application, 4, hash_wm, compare_wm);
+    window_manager_add_application(&g_window_manager, &app);
+    window_manager_add_application(&g_window_manager, &other);
+    enum ffm_mode saved = g_window_manager.ffm_mode;
+
+    g_window_manager.ffm_mode = FFM_AUTOFOCUS;
+    EVENT_HANDLER_MENU_OPENED((void *)(intptr_t) app.pid, 0);
+    g_window_manager.ffm_mode = FFM_DISABLED;
+    EVENT_HANDLER_MENU_CLOSED((void *)(intptr_t) app.pid, 0);
+    TEST_CHECK(g_window_manager.ffm_mode, FFM_DISABLED);
+
+    EVENT_HANDLER_MENU_OPENED((void *)(intptr_t) app.pid, 0);
+    EVENT_HANDLER_MENU_OPENED((void *)(intptr_t) app.pid, 0);
+    EVENT_HANDLER_MENU_OPENED((void *)(intptr_t) other.pid, 0);
+    close_application_menus(&app);
+    EVENT_HANDLER_MENU_CLOSED((void *)(intptr_t) app.pid, 0);
+    TEST_CHECK(open_menu_count, 1);
+    EVENT_HANDLER_MENU_CLOSED((void *)(intptr_t) other.pid, 0);
+    TEST_CHECK(open_menu_count, 0);
+
+    g_window_manager.ffm_mode = saved;
+    table_free(&g_window_manager.application);
+});
+
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
     TEST_ENTRY(display_area_is_in_direction)                   \
     TEST_ENTRY(closest_display_in_direction)                   \
-    TEST_ENTRY(view_zoom_layer)
+    TEST_ENTRY(view_zoom_layer)                                \
+    TEST_ENTRY(menu_focus_mode)
 
 static struct {
     char *name;

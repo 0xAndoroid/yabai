@@ -17,9 +17,9 @@ static OBSERVER_CALLBACK(application_notification_handler)
     } else if (CFEqual(notification, kAXTitleChangedNotification)) {
         event_loop_post(&g_event_loop, WINDOW_TITLE_CHANGED, (void *)(intptr_t) ax_window_id(element), 0);
     } else if (CFEqual(notification, kAXMenuOpenedNotification)) {
-        event_loop_post(&g_event_loop, MENU_OPENED, (void *)(intptr_t) ax_window_id(element), 0);
+        event_loop_post(&g_event_loop, MENU_OPENED, context, 0);
     } else if (CFEqual(notification, kAXMenuClosedNotification)) {
-        event_loop_post(&g_event_loop, MENU_CLOSED, NULL, 0);
+        event_loop_post(&g_event_loop, MENU_CLOSED, context, 0);
     } else if (CFEqual(notification, kAXWindowMiniaturizedNotification)) {
         event_loop_post(&g_event_loop, WINDOW_MINIMIZED, context, 0);
     } else if (CFEqual(notification, kAXWindowDeminiaturizedNotification)) {
@@ -44,7 +44,7 @@ bool application_observe(struct application *application)
 {
     if (AXObserverCreate(application->pid, application_notification_handler, &application->observer_ref) == kAXErrorSuccess) {
         for (int i = 0; i < array_count(ax_application_notification); ++i) {
-            AXError result = AXObserverAddNotification(application->observer_ref, application->ref, ax_application_notification[i], application);
+            AXError result = AXObserverAddNotification(application->observer_ref, application->ref, ax_application_notification[i], (void *)(intptr_t) application->pid);
             if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
                 application->notification |= 1 << i;
             } else {
