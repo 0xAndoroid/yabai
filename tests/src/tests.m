@@ -134,6 +134,42 @@ TEST_FUNC(zoom_through_collapse_and_split,
     g_space_manager.window_zoom_persist = persist;
 });
 
+TEST_FUNC(zoom_lone_after_collapse,
+{
+    struct window_node root = {0};
+    struct view view = { .root = &root };
+    view.sid = UINT64_MAX;
+    view.layout = VIEW_BSP;
+    struct window a = { .id = 1 };
+    struct window b = { .id = 2 };
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
+    table_init(&g_window_manager.managed_window, 4, hash_wm, compare_wm);
+    table_add(&g_window_manager.managed_window, &a.id, &view);
+    bool persist = g_space_manager.window_zoom_persist;
+    g_space_manager.window_zoom_persist = true;
+
+    view_add_window_node(&view, &a);
+    view_add_window_node_with_insertion_point(&view, &b, a.id);
+    window_manager_toggle_window_zoom_fullscreen(&g_window_manager, &a);
+    TEST_CHECK(view.auto_layer, LAYER_NORMAL);
+    view_remove_window_node(&view, &b);
+    TEST_CHECK(root.zoom == NULL, true);
+    TEST_CHECK(view.auto_layer, LAYER_BELOW);
+
+    for (int press = 0; press < 2; ++press) {
+        window_manager_toggle_window_zoom_fullscreen(&g_window_manager, &a);
+        TEST_CHECK(root.zoom == &root, true);
+        TEST_CHECK(view.auto_layer, LAYER_NORMAL);
+    }
+    view_add_window_node_with_insertion_point(&view, &b, a.id);
+    TEST_CHECK(view.auto_layer, LAYER_BELOW);
+    view_remove_window_node(&view, &b);
+
+    g_space_manager.window_zoom_persist = persist;
+    table_free(&g_window_manager.managed_window);
+    table_free(&g_window_manager.window);
+});
+
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
     TEST_ENTRY(display_area_is_in_direction)                   \
@@ -143,7 +179,8 @@ TEST_FUNC(zoom_through_collapse_and_split,
     TEST_ENTRY(menu_focus_mode)                                \
     TEST_ENTRY(release_in_app_expose)                          \
     TEST_ENTRY(floating_display_frame)                         \
-    TEST_ENTRY(zoom_through_collapse_and_split)
+    TEST_ENTRY(zoom_through_collapse_and_split)                \
+    TEST_ENTRY(zoom_lone_after_collapse)
 
 static struct {
     char *name;

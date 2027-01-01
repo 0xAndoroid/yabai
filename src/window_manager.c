@@ -2621,7 +2621,8 @@ static void window_manager_toggle_window_zoom(struct window_manager *wm, struct 
     struct window_node *target = fullscreen ? view->root : node->parent;
     if (!target) { LOG_WINDOW(kind, window, .sid = view->sid, .result = "ignored", .reason = "root"); return; }
 
-    bool same_zoom = node->zoom == target && node->zoom_parent == !fullscreen;
+    // A lone tile already fills the space, so each press only raises it.
+    bool same_zoom = node != view->root && node->zoom == target && node->zoom_parent == !fullscreen;
     node->zoom = same_zoom ? NULL : target;
     node->zoom_parent = node->zoom && !fullscreen;
     LOG_WINDOW(kind, window, .sid = view->sid, .other_wid = wm->focused_window_id, .result = node->zoom ? "on" : "off", LOG_VALUE("stack_front", node->window_order[0]));

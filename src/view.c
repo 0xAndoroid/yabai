@@ -301,8 +301,9 @@ static void view_update_layer(struct view *view, bool release)
 
 static void window_node_inherit_zoom(struct view *view, struct window_node *node, struct window_node *from)
 {
-    // A lone tile only zooms to raise it; don't cover the next tile on insertion.
-    bool persist = g_space_manager.window_zoom_persist && from->zoom && from != view->root;
+    // A lone tile only zooms to raise it; don't cover the next tile on insertion,
+    // and don't keep the zoom of a tile that becomes lone when its sibling closes.
+    bool persist = g_space_manager.window_zoom_persist && from->zoom && from != view->root && node != view->root;
     node->zoom = !persist ? NULL : from->zoom_parent ? node->parent : view->root;
     node->zoom_parent = node->zoom && from->zoom_parent;
 }
