@@ -811,13 +811,15 @@ bool window_can_move(struct window *window)
     return window_check_flag(window, WINDOW_MOVABLE);
 }
 
-bool window_ax_can_resize(struct window *window)
+void window_refresh_resizability(struct window *window)
 {
-    Boolean result;
-    if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &result) != kAXErrorSuccess) {
-        result = 0;
+    Boolean settable;
+    if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &settable) != kAXErrorSuccess) return;
+    if (settable) {
+        window_set_flag(window, WINDOW_RESIZABLE);
+    } else {
+        window_clear_flag(window, WINDOW_RESIZABLE);
     }
-    return result;
 }
 
 //
@@ -831,13 +833,7 @@ void window_refresh_ax_state(struct window *window)
 
     window_ax_can_move(window);
 
-    if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &settable) == kAXErrorSuccess) {
-        if (settable) {
-            window_set_flag(window, WINDOW_RESIZABLE);
-        } else {
-            window_clear_flag(window, WINDOW_RESIZABLE);
-        }
-    }
+    window_refresh_resizability(window);
 
     CFStringRef role = window_ax_role(window);
     if (role) {
@@ -1216,9 +1212,7 @@ struct window *window_create(struct application *application, AXUIElementRef win
 
     window_ax_can_move(window);
 
-    if (window_ax_can_resize(window)) {
-        window_set_flag(window, WINDOW_RESIZABLE);
-    }
+    window_refresh_resizability(window);
 
     bool sticky = window_is_sticky(window->id);
     if (sticky) window_set_flag(window, WINDOW_STICKY);

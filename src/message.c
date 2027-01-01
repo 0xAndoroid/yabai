@@ -2600,6 +2600,10 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
             }
 
             if (acting_window) {
+                // Bulk queries must not wait on every unresponsive app (#2377).
+                if (!properties.flags || (properties.flags & WINDOW_PROPERTY_CAN_RESIZE)) {
+                    window_refresh_resizability(acting_window);
+                }
                 window_serialize(rsp, acting_window, properties.flags);
                 fprintf(rsp, "\n");
             } else {

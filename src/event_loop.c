@@ -45,6 +45,7 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
     window_manager_set_window_opacity(wm, window, wm->active_window_opacity);
 
     if (wm->focused_window_id != window->id) {
+        window_refresh_resizability(window);
         if (ms->ffm_window_id != window->id) {
             window_manager_center_mouse(wm, window);
         }
