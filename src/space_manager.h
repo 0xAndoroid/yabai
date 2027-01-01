@@ -14,6 +14,8 @@ struct space_manager
     struct table view;
     uint64_t current_space_id;
     uint64_t last_space_id;
+    uint64_t swipe_target;
+    uint64_t swipe_deadline;
     bool did_begin;
     enum view_type layout;
     int top_padding;

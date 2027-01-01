@@ -1231,21 +1231,21 @@ static bool space_manager_swipe_space(uint32_t did, uint64_t sid)
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
 {
     // A filtered swipe never posts SPACE_CHANGED, and not every caller waits for arrival.
-    uint64_t deadline = __atomic_load_n(&__synthesized_gesture_deadline, __ATOMIC_ACQUIRE);
     uint64_t now = read_os_timer();
-    if (now < deadline || !__sync_bool_compare_and_swap(&__synthesized_gesture_deadline, deadline, now + read_os_freq())) {
+    if (g_space_manager.swipe_target && now < g_space_manager.swipe_deadline) {
         LOG_EVENT("swipe_failed", .sid = new_sid, .did = new_did, .reason = "gesture pending");
         return false;
     }
+    if (g_space_manager.swipe_target) LOG_EVENT("swipe_guard_released", .sid = g_space_manager.swipe_target, .reason = "expired");
+    g_space_manager.swipe_target = new_sid;
+    g_space_manager.swipe_deadline = now + read_os_freq();
 
-    if (deadline) LOG_EVENT("swipe_guard_released", .reason = "expired");
     CGPoint point = display_center(new_did);
     bool focus_display = display_manager_cursor_display_id() != new_did;
     if (focus_display) CGWarpMouseCursorPosition(point);
     if (!space_manager_swipe_space(new_did, new_sid)) {
         LOG_EVENT("swipe_failed", .sid = new_sid, .did = new_did, .reason = "dispatch");
-        __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
-        LOG_EVENT("swipe_guard_released", .sid = new_sid, .did = new_did, .reason = "dispatch failed");
+        g_space_manager.swipe_target = 0;
         return false;
     }
 
@@ -1276,10 +1276,12 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
         return SPACE_OP_ERROR_GESTURE;
     } else if (workspace_is_macos_goldengate() && ![NSThread isMainThread]) {
         // The next command may already be queued ahead of SPACE_CHANGED.
-        bool arrived = workspace_wait_for_space(new_did, sid);
-        __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
-        LOG_EVENT("swipe_guard_released", .sid = sid, .did = new_did, .reason = arrived ? "arrived" : "timeout");
-        if (!arrived) return SPACE_OP_ERROR_FOCUS_TIMEOUT;
+        if (!workspace_wait_for_space(new_did, sid)) {
+            LOG_EVENT("swipe_failed", .sid = sid, .did = new_did, .reason = "timeout");
+            return SPACE_OP_ERROR_FOCUS_TIMEOUT;
+        }
+        g_space_manager.swipe_target = 0;
+        LOG_EVENT("swipe_guard_released", .sid = sid, .did = new_did, .reason = "arrived");
         if (focus_display && space_manager_active_space() != sid) display_manager_focus_display(new_did, sid);
     }
 

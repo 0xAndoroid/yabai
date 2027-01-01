@@ -11,7 +11,6 @@ extern void *g_workspace_context;
 extern int g_layer_below_window_level;
 volatile bool __pending_window_focus;
 volatile bool __pending_gesture;
-volatile uint64_t __synthesized_gesture_deadline;
 volatile uint64_t __last_gesture_time;
 volatile uint64_t __last_cmd_tab_time;
 
@@ -1115,7 +1114,10 @@ static EVENT_HANDLER(SPACE_CHANGED)
     g_space_manager.last_space_id = g_space_manager.current_space_id;
     g_space_manager.current_space_id = space_manager_active_space();
     LOG_EVENT("space_changed", .sid = g_space_manager.current_space_id, .from_sid = g_space_manager.last_space_id, .did = g_display_manager.current_display_id);
-    if (__atomic_exchange_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE)) LOG_EVENT("swipe_guard_released", .sid = g_space_manager.current_space_id, .reason = "space_changed");
+    if (g_space_manager.swipe_target && space_is_visible(g_space_manager.swipe_target)) {
+        LOG_EVENT("swipe_guard_released", .sid = g_space_manager.swipe_target, .reason = "visible");
+        g_space_manager.swipe_target = 0;
+    }
 
     if (g_window_manager.menubar_opacity != 1.0f) {
         float alpha = space_is_fullscreen(g_space_manager.current_space_id) ? 1.0f : g_window_manager.menubar_opacity;
