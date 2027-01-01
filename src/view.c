@@ -274,6 +274,30 @@ static struct balance_node window_node_balance(struct window_node *node, uint32_
     return total_leafs;
 }
 
+// Keeping all tiles in the same sub-layer lets an ordinary focus command
+// raise a sibling over a zoomed window. Hidden views defer frames, not layers.
+static void view_update_layer(struct view *view, bool release)
+{
+    int layer = release ? LAYER_NORMAL : LAYER_BELOW;
+    for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
+        if (node->zoom) {
+            layer = LAYER_NORMAL;
+            break;
+        }
+    }
+
+    if (view->auto_layer == layer) return;
+    view->auto_layer = layer;
+    for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
+        for (int i = 0; i < node->window_count; ++i) {
+            struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
+            if (window && window_manager_find_managed_window(&g_window_manager, window) == view) {
+                window_manager_adjust_layer(window, layer);
+            }
+        }
+    }
+}
+
 static void window_node_split(struct view *view, struct window_node *node, struct window *window)
 {
     struct window_node *left = malloc(sizeof(struct window_node));
@@ -282,9 +306,10 @@ static void window_node_split(struct view *view, struct window_node *node, struc
     struct window_node *right = malloc(sizeof(struct window_node));
     memset(right, 0, sizeof(struct window_node));
 
+    // A lone tile only zooms to raise it; don't cover the next tile on insertion.
     struct window_node *zoom = !g_space_manager.window_zoom_persist
                              ? NULL
-                             : !node->zoom
+                             : !node->zoom || node->zoom == node
                              ? NULL
                              : node->zoom == node->parent
                              ? node
@@ -319,6 +344,7 @@ static void window_node_split(struct view *view, struct window_node *node, struc
     node->zoom  = NULL;
 
     area_make_pair_for_node(view, node);
+    view_update_layer(view, false);
 }
 
 void window_node_update(struct view *view, struct window_node *node)
@@ -396,7 +422,7 @@ int window_node_index_of_window(struct window_node *node, uint32_t window_id)
     return 0;
 }
 
-void window_node_swap_window_list(struct window_node *a_node, struct window_node *b_node)
+void window_node_swap_window_list(struct view *a_view, struct window_node *a_node, struct view *b_view, struct window_node *b_node)
 {
     uint32_t tmp_window_list[NODE_MAX_WINDOW_COUNT];
     uint32_t tmp_window_order[NODE_MAX_WINDOW_COUNT];
@@ -416,6 +442,8 @@ void window_node_swap_window_list(struct window_node *a_node, struct window_node
 
     a_node->zoom = NULL;
     b_node->zoom = NULL;
+    view_update_layer(a_view, false);
+    if (b_view != a_view) view_update_layer(b_view, false);
 }
 
 struct window_node *window_node_find_first_leaf(struct window_node *root)
@@ -654,6 +682,7 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
         view->insertion_point = 0;
         insert_feedback_destroy(node);
         memset(node, 0, sizeof(struct window_node));
+        view_update_layer(view, false);
         view_update(view);
         return NULL;
     }
@@ -717,6 +746,7 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
     insert_feedback_destroy(node);
     free(child);
     free(node);
+    view_update_layer(view, false);
 
     if (view->auto_balance != SPLIT_NONE) {
         window_node_balance(view->root, view->auto_balance);
@@ -849,6 +879,7 @@ bool view_is_dirty(struct view *view)
 
 void view_flush(struct view *view)
 {
+    view_update_layer(view, false);
     if (space_is_visible(view->sid)) {
         window_node_flush(view->root);
         view_clear_flag(view, VIEW_IS_DIRTY);
@@ -991,6 +1022,7 @@ struct view *view_create(uint64_t sid)
     view->root = malloc(sizeof(struct window_node));
     memset(view->root, 0, sizeof(struct window_node));
 
+    view->auto_layer = LAYER_BELOW;
     view->sid = sid;
     view->uuid = SLSSpaceCopyName(g_connection, sid);
 
@@ -1017,6 +1049,8 @@ struct view *view_create(uint64_t sid)
 void view_clear(struct view *view)
 {
     if (view->root) {
+        if (view->layout == VIEW_FLOAT) view_update_layer(view, true);
+        view->auto_layer = LAYER_BELOW;
         if (view->root->left)  window_node_destroy(view->root->left);
         if (view->root->right) window_node_destroy(view->root->right);
 
@@ -1033,6 +1067,7 @@ void view_clear(struct view *view)
 void view_destroy(struct view *view)
 {
     if (view->root) {
+        view_update_layer(view, true);
         window_node_destroy(view->root);
     }
 

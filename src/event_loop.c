@@ -209,7 +209,6 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
                 // This is necessary to make sure that we do not call the AX API for each modification to the tree.
                 //
 
-                window_manager_adjust_layer(window, LAYER_BELOW);
                 view_add_window_node_with_insertion_point(view, window, prev_window_id);
                 window_manager_add_managed_window(&g_window_manager, window, view);
 
@@ -464,7 +463,6 @@ static EVENT_HANDLER(APPLICATION_VISIBLE)
             // This is necessary to make sure that we do not call the AX API for each modification to the tree.
             //
 
-            window_manager_adjust_layer(window, LAYER_BELOW);
             view_add_window_node_with_insertion_point(view, window, prev_window_id);
             window_manager_add_managed_window(&g_window_manager, window, view);
 

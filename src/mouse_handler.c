@@ -139,7 +139,6 @@ void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, s
     if (dst_node->window_count+1 < NODE_MAX_WINDOW_COUNT) {
         view_stack_window_node(dst_node, src_window);
         window_manager_add_managed_window(wm, src_window, dst_view);
-        window_manager_adjust_layer(src_window, LAYER_BELOW);
         scripting_addition_order_window(src_window->id, 1, dst_node->window_order[1]);
 
         if (dst_node->zoom) {
@@ -158,7 +157,7 @@ void mouse_drop_action_swap(struct window_manager *wm, struct view *src_view, st
         dst_view->insertion_point = src_window->id;
     }
 
-    window_node_swap_window_list(src_node, dst_node);
+    window_node_swap_window_list(src_view, src_node, dst_view, dst_node);
 
     if (src_view->sid != dst_view->sid) {
         for (int i = 0; i < src_node->window_count; ++i) {

@@ -13,10 +13,42 @@ typedef TEST_SIG(function);
 
 #include "area.c"
 
+TEST_FUNC(view_zoom_layer,
+{
+    struct window_node root = {0};
+    struct view view = { .root = &root };
+    struct window second = { .id = 2 };
+    table_init(&g_window_manager.window, 2, hash_wm, compare_wm);
+    root.window_list[0] = root.window_order[0] = 1;
+    root.window_count = 1;
+    root.zoom = &root;
+    view_update_layer(&view, false);
+    TEST_CHECK(view.auto_layer, LAYER_NORMAL);
+
+    bool persist = g_space_manager.window_zoom_persist;
+    g_space_manager.window_zoom_persist = true;
+    window_node_split(&view, &root, &second);
+    g_space_manager.window_zoom_persist = persist;
+
+    TEST_CHECK(view.auto_layer, LAYER_BELOW);
+    root.left->zoom = root.right->zoom = &root;
+    view_update_layer(&view, false);
+    TEST_CHECK(view.auto_layer, LAYER_NORMAL);
+    root.left->zoom = NULL;
+    view_update_layer(&view, false);
+    TEST_CHECK(view.auto_layer, LAYER_NORMAL);
+    window_node_swap_window_list(&view, root.left, &view, root.right);
+    TEST_CHECK(view.auto_layer, LAYER_BELOW);
+    table_free(&g_window_manager.window);
+    free(root.left);
+    free(root.right);
+});
+
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
     TEST_ENTRY(display_area_is_in_direction)                   \
-    TEST_ENTRY(closest_display_in_direction)
+    TEST_ENTRY(closest_display_in_direction)                   \
+    TEST_ENTRY(view_zoom_layer)
 
 static struct {
     char *name;

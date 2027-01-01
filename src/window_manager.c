@@ -302,6 +302,7 @@ void window_manager_add_managed_window(struct window_manager *wm, struct window 
 {
     if (view->layout == VIEW_FLOAT) return;
     table_add(&wm->managed_window, &window->id, view);
+    window_manager_adjust_layer(window, view->auto_layer);
     window_manager_purify_window(wm, window);
 }
 
@@ -918,7 +919,8 @@ bool window_manager_set_window_layer(struct window *window, int layer)
     int child_layer = layer;
 
     if (layer == LAYER_AUTO) {
-        parent_layer = window_manager_find_managed_window(&g_window_manager, window) ? LAYER_BELOW : LAYER_NORMAL;
+        struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+        parent_layer = view ? view->auto_layer : LAYER_NORMAL;
         child_layer = LAYER_NORMAL;
     }
 
@@ -1928,7 +1930,6 @@ enum window_op_error window_manager_stack_window(struct space_manager *sm, struc
 
     view_stack_window_node(a_node, b);
     window_manager_add_managed_window(wm, b, a_view);
-    window_manager_adjust_layer(b, LAYER_BELOW);
     scripting_addition_order_window(b->id, 1, a_node->window_order[1]);
 
     struct area area = a_node->zoom ? a_node->zoom->area : a_node->area;
@@ -1978,7 +1979,7 @@ enum window_op_error window_manager_warp_window(struct space_manager *sm, struct
                 a_view->insertion_point = b->id;
             }
 
-            window_node_swap_window_list(a_node, b_node);
+            window_node_swap_window_list(a_view, a_node, b_view, b_node);
 
             struct window_capture *window_list = NULL;
             window_node_capture_windows(a_node, &window_list);
@@ -2012,7 +2013,9 @@ enum window_op_error window_manager_warp_window(struct space_manager *sm, struct
                 b_node->child = window_node_is_left_child(a_node) ? CHILD_FIRST : CHILD_SECOND;
             }
 
+            int old_layer = a_view->auto_layer;
             struct window_node *a_node_rm = view_remove_window_node(a_view, a);
+            if (old_layer != a_view->auto_layer) window_manager_adjust_layer(a, a_view->auto_layer);
             struct window_node *a_node_add = view_add_window_node_with_insertion_point(b_view, a, b->id);
 
             struct window_capture *window_list = NULL;
@@ -2142,7 +2145,7 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
         }
     }
 
-    window_node_swap_window_list(a_node, b_node);
+    window_node_swap_window_list(a_view, a_node, b_view, b_node);
     struct window_capture *window_list = NULL;
 
     if (a_visible) {
@@ -2475,7 +2478,7 @@ void window_manager_toggle_window_native_fullscreen(struct window *window)
     window_manager_wait_for_native_fullscreen_transition(window);
 }
 
-void window_manager_toggle_window_zoom_parent(struct window_manager *wm, struct window *window)
+static void window_manager_toggle_window_zoom(struct window_manager *wm, struct window *window, bool fullscreen)
 {
     TIME_FUNCTION;
 
@@ -2485,52 +2488,35 @@ void window_manager_toggle_window_zoom_parent(struct window_manager *wm, struct 
     struct window_node *node = view_find_window_node(view, window->id);
     assert(node);
 
-    if (!node->parent) return;
+    struct window_node *target = fullscreen ? view->root : node->parent;
+    if (!target) return;
 
-    if (node->zoom == node->parent) {
-        node->zoom = NULL;
-        if (space_is_visible(view->sid)) {
-            window_node_flush(node);
-        } else {
-            view_set_flag(view, VIEW_IS_DIRTY);
-        }
-    } else {
-        node->zoom = node->parent;
-        if (space_is_visible(view->sid)) {
-            window_node_flush(node);
-        } else {
-            view_set_flag(view, VIEW_IS_DIRTY);
-        }
+    node->zoom = node->zoom == target ? NULL : target;
+    view_update_layer(view, false);
+    if (!space_is_visible(view->sid)) {
+        view_set_flag(view, VIEW_IS_DIRTY);
+        return;
     }
+
+    window_node_flush(node);
+
+    // Autofocus can leave the key window behind its siblings. Only activate
+    // on entry, and check live membership before focusing an explicit selector.
+    if (node->zoom && !application_is_hidden(window->application) && !window_is_minimized(window) &&
+        window_is_only_on_space(window->id, view->sid) && space_is_visible(view->sid) &&
+        __sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
+    }
+}
+
+void window_manager_toggle_window_zoom_parent(struct window_manager *wm, struct window *window)
+{
+    window_manager_toggle_window_zoom(wm, window, false);
 }
 
 void window_manager_toggle_window_zoom_fullscreen(struct window_manager *wm, struct window *window)
 {
-    TIME_FUNCTION;
-
-    struct view *view = window_manager_find_managed_window(wm, window);
-    if (!view || view->layout != VIEW_BSP) return;
-
-    struct window_node *node = view_find_window_node(view, window->id);
-    assert(node);
-
-    if (node == view->root) return;
-
-    if (node->zoom == view->root) {
-        node->zoom = NULL;
-        if (space_is_visible(view->sid)) {
-            window_node_flush(node);
-        } else {
-            view_set_flag(view, VIEW_IS_DIRTY);
-        }
-    } else {
-        node->zoom = view->root;
-        if (space_is_visible(view->sid)) {
-            window_node_flush(node);
-        } else {
-            view_set_flag(view, VIEW_IS_DIRTY);
-        }
-    }
+    window_manager_toggle_window_zoom(wm, window, true);
 }
 
 void window_manager_toggle_window_windowed_fullscreen(struct window *window)
@@ -2775,7 +2761,6 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
             //
 
             view_add_window_node(view, window);
-            window_manager_adjust_layer(window, LAYER_BELOW);
             window_manager_add_managed_window(wm, window, view);
             view_set_flag(view, VIEW_IS_DIRTY);
         }
