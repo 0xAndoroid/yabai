@@ -107,6 +107,7 @@ TEST_FUNC(zoom_through_collapse_and_split,
     struct window a = { .id = 1 };
     struct window b = { .id = 2 };
     struct window c = { .id = 3 };
+    table_init(&g_window_manager.window, 4, hash_wm, compare_wm);
     bool persist = g_space_manager.window_zoom_persist;
     g_space_manager.window_zoom_persist = true;
 
@@ -128,6 +129,7 @@ TEST_FUNC(zoom_through_collapse_and_split,
     TEST_CHECK(tile->zoom == tile->parent, true);
     view_remove_window_node(&view, &c);
     view_remove_window_node(&view, &b);
+    table_free(&g_window_manager.window);
     g_space_manager.window_zoom_persist = persist;
 });
 
