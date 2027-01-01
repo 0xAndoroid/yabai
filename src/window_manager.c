@@ -1394,6 +1394,18 @@ static void window_manager_make_key_window(ProcessSerialNumber *window_psn, uint
     SLPSPostEventRecordTo(window_psn, g_event_bytes);
 }
 
+static void window_manager_focus_finder(void)
+{
+    ProcessSerialNumber finder;
+    pid_t pid = process_manager_finder_psn(&finder);
+    if (!pid) {
+        LOG_EVENT("focus_skipped", .reason = "no Finder process");
+        return;
+    }
+    OSStatus status = _SLPSSetFrontProcessWithOptions(&finder, 0, kCPSNoWindows);
+    LOG_EVENT("set_front", .pid = pid, .reason = "finder", LOG_VALUE("status", status));
+}
+
 void window_manager_focus_window_without_raise(ProcessSerialNumber *window_psn, uint32_t window_id)
 {
     TIME_FUNCTION;
@@ -2071,7 +2083,7 @@ enum window_op_error window_manager_warp_window(struct space_manager *sm, struct
                     window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
                 } else {
                     LOG_EVENT("focus_finder", .reason = __func__);
-                    _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
+                    window_manager_focus_finder();
                 }
             }
 
@@ -2370,7 +2382,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
             display_manager_focus_desktop(space_display_id(src_sid), src_sid, false);
         } else {
             LOG_EVENT("focus_finder", .reason = __func__);
-            _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
+            window_manager_focus_finder();
         }
     }
 
@@ -2760,7 +2772,7 @@ mode_1:;
             window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
         } else {
             LOG_EVENT("focus_finder", .reason = __func__);
-            _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
+            window_manager_focus_finder();
         }
         scripting_addition_order_window(window->id, 0, 0);
     } else if (visible_space && !ordered_in) {

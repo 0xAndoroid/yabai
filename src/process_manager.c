@@ -28,6 +28,15 @@ static inline pid_t process_pid_for_psn(ProcessSerialNumber psn)
     return pid;
 }
 
+pid_t process_manager_finder_psn(ProcessSerialNumber *psn)
+{
+    for (NSRunningApplication *finder in [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.finder"]) {
+        pid_t pid = finder.processIdentifier;
+        if (pid > 0 && !finder.terminated && GetProcessForPID(pid, psn) == noErr) return pid;
+    }
+    return 0;
+}
+
 static struct process *process_create(ProcessSerialNumber psn, pid_t pid)
 {
     ProcessInfoRec process_info = { .processInfoLength = sizeof(ProcessInfoRec) };
@@ -217,11 +226,6 @@ static void process_manager_add_running_processes(struct process_manager *pm)
 
         struct process *process = process_create(psn, pid);
         if (!process) continue;
-
-        if (string_equals(process->name, "Finder")) {
-            debug("%s: %s (%d) was found! caching psn..\n", __FUNCTION__, process->name, process->pid);
-            pm->finder_psn = psn;
-        }
 
         table_add(&pm->process, &process->psn, process);
     }

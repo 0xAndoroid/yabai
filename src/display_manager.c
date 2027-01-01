@@ -462,9 +462,9 @@ void display_manager_set_active_display_id(uint32_t did)
     CFRelease(uuid);
 }
 
-static uint32_t display_manager_desktop_window(uint32_t did)
+static uint32_t display_manager_desktop_window(uint32_t did, ProcessSerialNumber *psn)
 {
-    pid_t finder = process_pid_for_psn(g_process_manager.finder_psn);
+    pid_t finder = process_manager_finder_psn(psn);
     if (!finder) return 0;
 
     CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
@@ -491,7 +491,8 @@ static uint32_t display_manager_desktop_window(uint32_t did)
 bool display_manager_focus_desktop(uint32_t did, uint64_t sid, bool warp)
 {
     // Activating Finder alone can raise its last document on another display.
-    uint32_t desktop = display_manager_desktop_window(did);
+    ProcessSerialNumber finder;
+    uint32_t desktop = display_manager_desktop_window(did, &finder);
     if (!desktop || !sid || display_space_id(did) != sid) {
         LOG_EVENT("focus_skipped", .did = did, .sid = sid, .reason = desktop ? "desktop changed" : "no Finder desktop");
         return false;
@@ -499,7 +500,7 @@ bool display_manager_focus_desktop(uint32_t did, uint64_t sid, bool warp)
     LOG_EVENT("focus_request", .wid = desktop, .did = did, .sid = sid, .reason = "finder_desktop", .result = "no_raise");
     if (warp) CGWarpMouseCursorPosition(display_center(did));
     display_manager_set_active_display_id(did);
-    window_manager_focus_window_without_raise(&g_process_manager.finder_psn, desktop);
+    window_manager_focus_window_without_raise(&finder, desktop);
     return true;
 }
 
