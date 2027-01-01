@@ -1,4 +1,5 @@
 static NSCondition *space_changed;
+static uint64_t space_change_generation;
 
 bool workspace_event_handler_begin(void **context)
 {
@@ -36,17 +37,33 @@ bool workspace_wait_for_space(uint32_t did, uint64_t sid)
     return arrived;
 }
 
+static void workspace_notify_space_change(void)
+{
+    [space_changed lock];
+    ++space_change_generation;
+    [space_changed signal];
+    [space_changed unlock];
+}
+
 bool workspace_wait_for_display(uint32_t did, uint64_t sid)
 {
-    // Finder may still report its previous key window until the menu bar follows the desktop.
     NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
-    [space_changed lock];
-    bool reached = display_manager_active_display_id() == did && space_manager_active_space() == sid;
-    while (!reached && ![NSThread isMainThread] && [space_changed waitUntilDate:deadline]) {
-        reached = display_manager_active_display_id() == did && space_manager_active_space() == sid;
-    }
-    [space_changed unlock];
-    return reached || (display_manager_active_display_id() == did && space_manager_active_space() == sid);
+    do {
+        // AX can block on the front app. The main run loop must be free to signal during that read.
+        [space_changed lock];
+        uint64_t generation = space_change_generation;
+        [space_changed unlock];
+
+        if (display_manager_active_display_id() == did && space_manager_active_space() == sid) return true;
+        if ([NSThread isMainThread]) return false;
+
+        [space_changed lock];
+        bool changed = generation != space_change_generation || [space_changed waitUntilDate:deadline];
+        [space_changed unlock];
+        if (!changed) break;
+    } while ([deadline timeIntervalSinceNow] > 0);
+
+    return display_manager_active_display_id() == did && space_manager_active_space() == sid;
 }
 
 bool workspace_use_macos_space_workaround(void)
@@ -315,17 +332,13 @@ extern struct event_loop g_event_loop;
 
 - (void)activeDisplayDidChange:(NSNotification *)notification
 {
-    [space_changed lock];
-    [space_changed signal];
-    [space_changed unlock];
+    workspace_notify_space_change();
     event_loop_post(&g_event_loop, DISPLAY_CHANGED, NULL, 0);
 }
 
 - (void)activeSpaceDidChange:(NSNotification *)notification
 {
-    [space_changed lock];
-    [space_changed signal];
-    [space_changed unlock];
+    workspace_notify_space_change();
     event_loop_post(&g_event_loop, SPACE_CHANGED, NULL, 0);
 }
 
