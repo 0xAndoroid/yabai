@@ -21,6 +21,7 @@ extern bool g_verbose;
 
 /* --------------------------------DOMAIN CONFIG-------------------------------- */
 #define COMMAND_CONFIG_DEBUG_OUTPUT          "debug_output"
+#define COMMAND_CONFIG_EVENT_LOG             "event_log"
 #define COMMAND_CONFIG_MFF                   "mouse_follows_focus"
 #define COMMAND_CONFIG_FFM                   "focus_follows_mouse"
 #define COMMAND_CONFIG_DISPLAY_ORDER         "display_arrangement_order"
@@ -421,6 +422,7 @@ static inline void daemon_fail(FILE *rsp, char *fmt, ...)
 
     va_list ap;
     va_start(ap, fmt);
+    event_log_failure(fmt);
     fprintf(rsp, FAILURE_MESSAGE);
     vfprintf(rsp, fmt, ap);
     va_end(ap);
@@ -784,6 +786,7 @@ static struct selector parse_display_selector(FILE *rsp, char **message, uint32_
         daemon_fail(rsp, "value '%.*s' is not a valid option for DISPLAY_SEL\n", result.token.length, result.token.text);
     }
 
+    if (rsp && result.did) LOG_EVENT("select_display", .did = result.did);
     return result;
 }
 
@@ -865,6 +868,7 @@ static struct selector parse_space_selector(FILE *rsp, char **message, uint64_t 
         daemon_fail(rsp, "value '%.*s' is not a valid option for SPACE_SEL\n", result.token.length, result.token.text);
     }
 
+    if (rsp && result.sid) LOG_EVENT("select_space", .sid = result.sid);
     return result;
 }
 
@@ -1124,6 +1128,7 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
         daemon_fail(rsp, "value '%.*s' is not a valid option for WINDOW_SEL\n", result.token.length, result.token.text);
     }
 
+    if (rsp && result.window) LOG_WINDOW("select_window", result.window);
     return result;
 }
 
@@ -1175,6 +1180,20 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 g_verbose = false;
             } else if (token_equals(value, ARGUMENT_COMMON_VAL_ON)) {
                 g_verbose = true;
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_EVENT_LOG)) {
+            struct token value = get_token(&message);
+            if (!token_is_valid(value)) {
+                const char *levels[] = { "off", "on", "verbose" };
+                fprintf(rsp, "%s\n", levels[event_log_level()]);
+            } else if (token_equals(value, "off")) {
+                event_log_set_level(EVENT_LOG_OFF);
+            } else if (token_equals(value, "on")) {
+                event_log_set_level(EVENT_LOG_ON);
+            } else if (token_equals(value, "verbose")) {
+                event_log_set_level(EVENT_LOG_VERBOSE);
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
@@ -1711,6 +1730,7 @@ static void handle_domain_display(FILE *rsp, struct token domain, char *message)
     } else {
         command = selector.token;
     }
+    LOG_EVENT("acting_display", .did = acting_did, .reason = selector.did_parse ? "selector" : "active");
 
     if (!acting_did) {
         daemon_fail(rsp, "could not locate the display to act on!\n");
@@ -1770,6 +1790,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
     } else {
         command = selector.token;
     }
+    LOG_EVENT("acting_space", .sid = acting_sid, .reason = selector.did_parse ? "selector" : "active");
 
     if (!acting_sid) {
         daemon_fail(rsp, "could not locate the space to act on!\n");
@@ -2060,6 +2081,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
     } else {
         command = selector.token;
     }
+    LOG_WINDOW("acting_window", acting_window, .reason = selector.did_parse ? "selector" : "focused");
 
     for (; token_is_valid(command); command = get_token(&message)) {
         if (!acting_window &&
@@ -2084,6 +2106,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             }
 
             if (acting_window) {
+                LOG_EVENT("focus_request", .wid = acting_window->id, .reason = "command", .result = "raise");
                 window_manager_focus_window_with_raise(&acting_window->application->psn, acting_window->id, acting_window->ref);
             } else {
                 daemon_fail(rsp, "could not locate the window to act on!\n");
@@ -2451,6 +2474,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         if (token_equals(option, ARGUMENT_QUERY_DISPLAY)) {
             uint32_t acting_did = display_manager_active_display_id();
             struct selector selector = parse_display_selector(rsp, &message, acting_did, true);
+            if (!token_is_valid(selector.token)) LOG_EVENT("acting_display", .did = acting_did, .reason = "active");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.did) {
@@ -2465,6 +2489,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(option, ARGUMENT_QUERY_SPACE)) {
             uint64_t acting_sid = space_manager_active_space();
             struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
+            if (!token_is_valid(selector.token)) LOG_EVENT("acting_space", .sid = acting_sid, .reason = "active");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.sid) {
@@ -2479,6 +2504,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
             struct window *acting_window = window_manager_focused_window(&g_window_manager);
             struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            if (!token_is_valid(selector.token)) LOG_WINDOW("acting_window", acting_window, .reason = "focused");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2507,6 +2533,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         if (token_equals(option, ARGUMENT_QUERY_DISPLAY)) {
             uint32_t acting_did = display_manager_active_display_id();
             struct selector selector = parse_display_selector(rsp, &message, acting_did, true);
+            if (!token_is_valid(selector.token)) LOG_EVENT("acting_display", .did = acting_did, .reason = "active");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.did) {
@@ -2522,6 +2549,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(option, ARGUMENT_QUERY_SPACE)) {
             uint64_t acting_sid = space_manager_active_space();
             struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
+            if (!token_is_valid(selector.token)) LOG_EVENT("acting_space", .sid = acting_sid, .reason = "active");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.sid) {
@@ -2537,6 +2565,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
             struct window *acting_window = window_manager_focused_window(&g_window_manager);
             struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            if (!token_is_valid(selector.token)) LOG_WINDOW("acting_window", acting_window, .reason = "focused");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2564,6 +2593,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         if (token_equals(option, ARGUMENT_QUERY_DISPLAY)) {
             uint32_t acting_did = display_manager_active_display_id();
             struct selector selector = parse_display_selector(rsp, &message, acting_did, true);
+            if (!token_is_valid(selector.token)) LOG_EVENT("acting_display", .did = acting_did, .reason = "active");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.did) {
@@ -2577,6 +2607,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(option, ARGUMENT_QUERY_SPACE)) {
             uint64_t acting_sid = space_manager_active_space();
             struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
+            if (!token_is_valid(selector.token)) LOG_EVENT("acting_space", .sid = acting_sid, .reason = "active");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.sid) {
@@ -2590,6 +2621,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
             struct window *acting_window = window_manager_focused_window(&g_window_manager);
             struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            if (!token_is_valid(selector.token)) LOG_WINDOW("acting_window", acting_window, .reason = "focused");
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {

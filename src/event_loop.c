@@ -38,6 +38,7 @@ static void update_window_notifications(void)
 static void window_did_receive_focus(struct window_manager *wm, struct mouse_state *ms, struct window *window)
 {
     struct window *focused_window = window_manager_find_window(wm, wm->focused_window_id);
+    LOG_WINDOW("focused", window, .other_wid = wm->focused_window_id, .reason = ms->ffm_window_id == window->id ? "mouse" : wm->focused_window_id && !focused_window ? "after_close" : "notification");
     if (focused_window && focused_window != window && window_space(focused_window->id) == window_space(window->id)) {
         window_manager_set_window_opacity(wm, focused_window, g_window_manager.normal_window_opacity);
     }
@@ -68,6 +69,7 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
 
         memmove(node->window_order + 1, node->window_order, sizeof(uint32_t) * i);
         node->window_order[0] = window->id;
+        LOG_WINDOW("stack_front", window, .sid = view->sid, LOG_VALUE("previous_index", i));
 
         break;
     }
@@ -85,7 +87,12 @@ static uint64_t window_origin_space(struct window *window)
 
 static bool application_retry(ProcessSerialNumber psn, pid_t pid, enum event_type type, int attempt)
 {
-    if (attempt >= 6) return false;
+    const char *kind = type == APPLICATION_LAUNCHED ? "launch_retry" : "windows_retry";
+    if (attempt >= 6) {
+        LOG_EVENT(kind, .pid = pid, .result = "gave_up", LOG_VALUE("attempt", attempt));
+        return false;
+    }
+    LOG_EVENT(kind, .pid = pid, .result = "scheduled", LOG_VALUE("attempt", attempt + 1));
 
     // Resolve on the process table's run loop. A delayed block must not hold
     // a process pointer past termination or follow a recycled PID.
@@ -93,6 +100,7 @@ static bool application_retry(ProcessSerialNumber psn, pid_t pid, enum event_typ
         ProcessSerialNumber key = psn;
         struct process *process = process_manager_find_process(&g_process_manager, &key);
         if (process && process->pid == pid) event_loop_post(&g_event_loop, type, process, attempt + 1);
+        else LOG_EVENT(kind, .pid = pid, .result = "process_gone", LOG_VALUE("attempt", attempt + 1));
     });
     return true;
 }
@@ -127,7 +135,9 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 {
     struct process *process = context;
 
+    if (param1) LOG_EVENT("launch_retry", .pid = process->pid, .result = "attempting", LOG_VALUE("attempt", param1));
     if (__atomic_load_n(&process->terminated, __ATOMIC_RELAXED)) {
+        if (param1) LOG_EVENT("launch_retry", .pid = process->pid, .result = "terminated", LOG_VALUE("attempt", param1));
         debug("%s: %s (%d) terminated during launch\n", __FUNCTION__, process->name, process->pid);
         window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
         return;
@@ -143,6 +153,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         if (!__atomic_load_n(&process->ns_application, __ATOMIC_RELAXED)) {
             debug("%s: %s (%d) unable to fetch ns_application..\n", __FUNCTION__, process->name, process->pid);
 
+            LOG_EVENT("launch_retry", .pid = process->pid, .result = "no_application", LOG_VALUE("attempt", param1));
             application_retry_launch(process, param1);
             return;
         }
@@ -192,10 +203,14 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     //
 
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
-    if (application) { return; } else { application = application_create(process); }
+    if (application) {
+        if (param1) LOG_APP("launch_retry", application, .result = "already_observed", LOG_VALUE("attempt", param1));
+        return;
+    } else { application = application_create(process); }
 
     if (!application_observe(application)) {
         bool ax_retry = application->ax_retry;
+        LOG_APP("launch_retry", application, .result = ax_retry ? "busy" : "not_observed", LOG_VALUE("attempt", param1));
 
         application_unobserve(application);
         application_destroy(application);
@@ -212,6 +227,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
     window_manager_add_application(&g_window_manager, application);
+    LOG_APP("app_launched", application, .result = "observed", LOG_VALUE("attempt", param1));
     if (!process->started_before_yabai) event_signal_push(SIGNAL_APPLICATION_LAUNCHED, application);
     application_add_windows(application, 0);
 }
@@ -219,9 +235,15 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 static EVENT_HANDLER(APPLICATION_REFRESH)
 {
     struct process *process = context;
-    if (__atomic_load_n(&process->terminated, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&process->terminated, __ATOMIC_ACQUIRE)) {
+        LOG_EVENT("windows_retry", .pid = process->pid, .result = "terminated", LOG_VALUE("attempt", param1));
+        return;
+    }
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
-    if (!application || !psn_equals(&application->psn, &process->psn)) return;
+    if (!application || !psn_equals(&application->psn, &process->psn)) {
+        LOG_EVENT("windows_retry", .pid = process->pid, .result = "stale", LOG_VALUE("attempt", param1));
+        return;
+    }
 
     application->refresh_pending = false;
     application_add_windows(application, param1);
@@ -231,6 +253,7 @@ static void application_add_windows(struct application *application, int attempt
 {
     int window_count;
     struct window **window_list = window_manager_add_application_windows(&g_space_manager, &g_window_manager, application, &window_count);
+    if (attempt || application->ax_retry) LOG_APP("windows_retry", application, .result = application->ax_retry ? "busy" : window_count ? "added_windows" : "no_new_windows", LOG_VALUE("attempt", attempt));
     if (application->ax_retry) application_retry_windows(application, attempt);
     if (!window_count) return;
     uint32_t prev_window_id = g_window_manager.focused_window_id;
@@ -299,6 +322,7 @@ static int open_menu_count;
 static void close_application_menus(struct application *application)
 {
     open_menu_count -= application->open_menu_count;
+    if (application->open_menu_count) LOG_APP("hover_menu", application, .reason = "app_inactive", .result = open_menu_count ? "suspended" : "unblocked", LOG_VALUE("open", open_menu_count));
     application->open_menu_count = 0;
 }
 
@@ -313,6 +337,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
     }
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
+    LOG_APP("app_terminated", application);
     event_signal_push(SIGNAL_APPLICATION_TERMINATED, application);
     close_application_menus(application);
     window_manager_remove_application(&g_window_manager, application->pid);
@@ -366,6 +391,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
         window_manager_remove_window(&g_window_manager, window->id);
         window_unobserve(window);
 
+        LOG_WINDOW("window_destroyed", window, .reason = "app_terminated", LOG_VALUE("close_queued", destroy_queued));
         // AX may have claimed destruction behind this event (#2210). Detach
         // while the observer is alive, leaving only the allocation to its event.
         if (destroy_queued) window->application = NULL;
@@ -410,12 +436,13 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
 
     if (!application) {
+        if (event_log_level() == EVENT_LOG_VERBOSE) LOG_EVENT("ignored", .pid = process->pid, .reason = "front app not observed");
         window_manager_add_lost_front_switched_event(&g_window_manager, process->pid);
         if (process->launch_retry == LAUNCH_TIMED_OUT) application_retry_launch(process, 0);
         return;
     }
 
-    if (!application_is_frontmost(application)) return;
+    if (!application_is_frontmost(application)) { LOG_IGNORED(0, "no longer frontmost"); return; }
 
     if (g_space_manager.skip_window_focus_animation) {
         uint64_t psn_sid = process_manager_active_space_for_psn(application->connection);
@@ -448,6 +475,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
     }
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
+    LOG_APP("front_app", application, LOG_VALUE("previous_pid", g_process_manager.front_pid));
     event_signal_push(SIGNAL_APPLICATION_ACTIVATED, application);
     g_process_manager.switch_event_time = GetCurrentEventTime();
     g_process_manager.last_front_pid = g_process_manager.front_pid;
@@ -470,6 +498,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         }
 
         g_window_manager.last_window_id = g_window_manager.focused_window_id;
+        LOG_APP("focus_cleared", application, .other_wid = g_window_manager.focused_window_id);
         g_window_manager.focused_window_id = 0;
         g_window_manager.focused_window_psn = application->psn;
         g_mouse_state.ffm_window_id = 0;
@@ -483,6 +512,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
             window_manager_set_window_opacity(&g_window_manager, focused_window, g_window_manager.normal_window_opacity);
         }
 
+        LOG_IGNORED(application_focused_window_id, "window not yet observed");
         window_manager_add_lost_focused_event(&g_window_manager, application_focused_window_id);
         application_retry_windows(application, 0);
         return;
@@ -511,6 +541,7 @@ static EVENT_HANDLER(APPLICATION_VISIBLE)
 
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_list[i];
+        LOG_WINDOW("window_visible", window);
 
         if (window_manager_find_managed_window(&g_window_manager, window)) continue;
         struct view *view = window_manager_should_manage_window(window)
@@ -558,6 +589,7 @@ static EVENT_HANDLER(APPLICATION_VISIBLE)
         view_clear_flag(view, VIEW_IS_DIRTY);
     }
 
+    LOG_APP("app_visible", application);
     event_signal_push(SIGNAL_APPLICATION_VISIBLE, application);
 }
 
@@ -577,6 +609,7 @@ static EVENT_HANDLER(APPLICATION_HIDDEN)
 
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_list[i];
+        LOG_WINDOW("window_hidden", window);
 
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
         if (view) {
@@ -619,6 +652,7 @@ static EVENT_HANDLER(APPLICATION_HIDDEN)
         view_clear_flag(view, VIEW_IS_DIRTY);
     }
 
+    LOG_APP("app_hidden", application);
     event_signal_push(SIGNAL_APPLICATION_HIDDEN, application);
 }
 
@@ -627,6 +661,7 @@ static EVENT_HANDLER(WINDOW_CREATED)
     uint32_t window_id = 0;
     AXError error = _AXUIElementGetWindow(context, &window_id);
     if (!window_id) {
+        LOG_IGNORED(window_id, error == kAXErrorCannotComplete ? "app busy" : "missing window id");
         if (error == kAXErrorCannotComplete) {
             application_retry_windows(window_manager_find_application(&g_window_manager, ax_window_pid(context)), 0);
         }
@@ -635,13 +670,13 @@ static EVENT_HANDLER(WINDOW_CREATED)
     }
 
     struct window *existing_window = window_manager_find_window(&g_window_manager, window_id);
-    if (existing_window) { CFRelease(context); return; }
+    if (existing_window) { LOG_IGNORED(window_id, "already observed"); CFRelease(context); return; }
 
     pid_t window_pid = ax_window_pid(context);
-    if (!window_pid) { CFRelease(context); return; }
+    if (!window_pid) { LOG_IGNORED(window_id, "missing pid"); CFRelease(context); return; }
 
     struct application *application = window_manager_find_application(&g_window_manager, window_pid);
-    if (!application) { CFRelease(context); return; }
+    if (!application) { LOG_IGNORED(window_id, "app not observed"); CFRelease(context); return; }
 
     struct window *window = window_manager_create_and_add_window(&g_space_manager, &g_window_manager, application, context, window_id, true);
     if (!window) {
@@ -679,6 +714,7 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
 {
     struct window *window = context;
     if (!window || window->id == 0) {
+        LOG_IGNORED(0, "already destroyed");
         debug("%s: window has already been destroyed, ignoring event..\n", __FUNCTION__);
         return;
     }
@@ -690,6 +726,7 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
 
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
 
+    LOG_WINDOW("window_destroyed", window, LOG_VALUE("was_focused", window->id == g_window_manager.focused_window_id));
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     if (view) {
         space_manager_untile_window(view, window);
@@ -731,22 +768,26 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
 
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) {
+        LOG_IGNORED(window_id, "not yet observed");
         retry_missing_window(window_id);
         window_manager_add_lost_focused_event(&g_window_manager, window_id);
         return;
     }
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_IGNORED(window_id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, window_id);
         return;
     }
 
     if (window_check_flag(window, WINDOW_MINIMIZE)) {
+        LOG_IGNORED(window_id, "minimized");
         window_manager_add_lost_focused_event(&g_window_manager, window->id);
         return;
     }
 
     if (!application_is_frontmost(window->application) || application_focused_window(window->application) != window->id) {
+        LOG_IGNORED(window_id, "no longer frontmost or focused");
         return;
     }
 
@@ -768,14 +809,16 @@ static EVENT_HANDLER(WINDOW_MOVED)
 {
     uint32_t window_id = window_event_id(context, param1);
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
-    if (!window) return;
+    if (!window) { LOG_IGNORED(window_id, "unknown window"); return; }
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_IGNORED(window_id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, window_id);
         return;
     }
 
     if (window->application->is_hidden) {
+        LOG_IGNORED(window_id, "app hidden");
         debug("%s: %d was moved while the application is hidden, ignoring event..\n", __FUNCTION__, window_id);
         return;
     }
@@ -783,6 +826,7 @@ static EVENT_HANDLER(WINDOW_MOVED)
     bool live_resize = window_manager_resize_target(window->id, NULL);
     CGPoint new_origin = window_ax_origin(window);
     if (CGPointEqualToPoint(new_origin, window->frame.origin)) {
+        LOG_IGNORED(window_id, "unchanged origin");
         debug("%s:DEBOUNCED %s %d\n", __FUNCTION__, window->application->name, window->id);
         return;
     }
@@ -791,6 +835,7 @@ static EVENT_HANDLER(WINDOW_MOVED)
     event_signal_push(SIGNAL_WINDOW_MOVED, window);
     bool windowed_fullscreen = window_check_flag(window, WINDOW_WINDOWED) && CGPointEqualToPoint(window->windowed_target.origin, new_origin);
     window->frame.origin = new_origin;
+    LOG_WINDOW("moved", window, LOG_FRAME(window->frame));
 
     if (!windowed_fullscreen && !live_resize) {
         window_clear_flag(window, WINDOW_WINDOWED);
@@ -842,14 +887,16 @@ static EVENT_HANDLER(WINDOW_RESIZED)
 {
     uint32_t window_id = window_event_id(context, param1);
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
-    if (!window) return;
+    if (!window) { LOG_IGNORED(window_id, "unknown window"); return; }
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_IGNORED(window_id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, window_id);
         return;
     }
 
     if (window->application->is_hidden) {
+        LOG_IGNORED(window_id, "app hidden");
         debug("%s: %d was resized while the application is hidden, ignoring event..\n", __FUNCTION__, window_id);
         return;
     }
@@ -857,11 +904,12 @@ static EVENT_HANDLER(WINDOW_RESIZED)
     bool was_fullscreen = window_check_flag(window, WINDOW_FULLSCREEN);
     bool live_resize = window_manager_resize_target(window->id, NULL);
     CGRect previous_frame = window->frame;
-    if (!window_update_frame(window, 0)) return;
+    if (!window_update_frame(window, 0)) { LOG_IGNORED(window_id, "unchanged frame"); return; }
 
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
     bool is_fullscreen = window_check_flag(window, WINDOW_FULLSCREEN);
     CGRect new_frame = window->frame;
+    LOG_WINDOW("resized", window, LOG_FRAME(new_frame), LOG_VALUE("fullscreen", is_fullscreen));
 
     if (!was_fullscreen && is_fullscreen) {
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
@@ -898,12 +946,14 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
     struct window *window = context;
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_IGNORED(window->id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, window->id);
         return;
     }
 
     debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
     window_set_flag(window, WINDOW_MINIMIZE);
+    LOG_WINDOW("window_minimized", window);
     window_refresh_ax_state(window);
 
     if (window->id == g_window_manager.last_window_id) {
@@ -921,6 +971,7 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
 
     if (g_mouse_state.ffm_window_id == window->id) g_mouse_state.ffm_window_id = 0;
     if (g_window_manager.focused_window_id == window->id) {
+        LOG_WINDOW("focus_cleared", window, .reason = "minimized");
         g_window_manager.focused_window_id = 0;
         window_manager_set_window_opacity(&g_window_manager, window, g_window_manager.normal_window_opacity);
     }
@@ -931,12 +982,14 @@ static EVENT_HANDLER(WINDOW_DEMINIMIZED)
     struct window *window = context;
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_IGNORED(window->id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, window->id);
         window_manager_remove_lost_focused_event(&g_window_manager, window->id);
         return;
     }
 
     window_clear_flag(window, WINDOW_MINIMIZE);
+    LOG_WINDOW("window_deminimized", window);
     window_refresh_ax_state(window);
 
     uint64_t sid = space_manager_active_space();
@@ -968,9 +1021,10 @@ static EVENT_HANDLER(WINDOW_TITLE_CHANGED)
 {
     uint32_t window_id = window_event_id(context, param1);
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
-    if (!window) return;
+    if (!window) { LOG_IGNORED(window_id, "unknown window"); return; }
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_IGNORED(window_id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, window_id);
         return;
     }
@@ -980,6 +1034,7 @@ static EVENT_HANDLER(WINDOW_TITLE_CHANGED)
     if (window->title) CFRelease(window->title);
 
     window->title = window_title(window);
+    if (event_log_level() == EVENT_LOG_VERBOSE) LOG_WINDOW("title_changed", window);
 
     event_signal_push(SIGNAL_WINDOW_TITLE_CHANGED, window);
 }
@@ -988,6 +1043,7 @@ static EVENT_HANDLER(SLS_WINDOW_ORDERED)
 {
     uint32_t wid = (uint64_t)(intptr_t) context;
     debug("%s: %d\n", __FUNCTION__, wid);
+    LOG_EVENT("window_ordered", .wid = wid);
     struct window_node *node = table_find(&g_window_manager.insert_feedback, &wid);
     if (node) SLSOrderWindow(g_connection, node->feedback_window.id, 1, node->window_order[0]);
 }
@@ -998,9 +1054,10 @@ static EVENT_HANDLER(SLS_WINDOW_DESTROYED)
     debug("%s: %d\n", __FUNCTION__, wid);
 
     struct window *window = window_manager_find_window(&g_window_manager, wid);
-    if (!window) return;
+    if (!window) { LOG_IGNORED(wid, "unknown window"); return; }
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_IGNORED(wid, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, wid);
         return;
     }
@@ -1015,6 +1072,7 @@ static EVENT_HANDLER(SLS_SPACE_CREATED)
 
     if (type == 0 || type == 4) {
         debug("%s: %lld, %d\n", __FUNCTION__, sid, type);
+        LOG_EVENT("space_created", .sid = sid, LOG_VALUE("type", type));
         space_manager_find_view(&g_space_manager, sid);
         event_signal_push(SIGNAL_SPACE_CREATED, context);
     } else if (type == 3) {
@@ -1042,6 +1100,7 @@ static EVENT_HANDLER(SLS_SPACE_DESTROYED)
         struct view *view = table_find(&g_space_manager.view, &sid);
         if (view) {
             debug("%s: %lld\n", __FUNCTION__, sid);
+            LOG_EVENT("space_destroyed", .sid = sid);
             space_manager_remove_label_for_space(&g_space_manager, sid);
             table_remove(&g_space_manager.view, &sid);
             view_destroy(view);
@@ -1055,7 +1114,8 @@ static EVENT_HANDLER(SPACE_CHANGED)
 {
     g_space_manager.last_space_id = g_space_manager.current_space_id;
     g_space_manager.current_space_id = space_manager_active_space();
-    __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
+    LOG_EVENT("space_changed", .sid = g_space_manager.current_space_id, .from_sid = g_space_manager.last_space_id, .did = g_display_manager.current_display_id);
+    if (__atomic_exchange_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE)) LOG_EVENT("swipe_guard_released", .sid = g_space_manager.current_space_id, .reason = "space_changed");
 
     if (g_window_manager.menubar_opacity != 1.0f) {
         float alpha = space_is_fullscreen(g_space_manager.current_space_id) ? 1.0f : g_window_manager.menubar_opacity;
@@ -1093,6 +1153,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
 {
     uint32_t new_did = display_manager_active_display_id();
     if (g_display_manager.current_display_id == new_did) {
+        if (event_log_level() == EVENT_LOG_VERBOSE) LOG_EVENT("ignored", .did = new_did, .reason = "display already active");
         debug("%s: newly activated display %d was already active (%d)! ignoring event..\n", __FUNCTION__, g_display_manager.current_display_id, new_did);
         return;
     }
@@ -1105,6 +1166,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
 
     uint32_t expected_display_id = space_display_id(g_space_manager.current_space_id);
     if (g_display_manager.current_display_id != expected_display_id) {
+        if (event_log_level() == EVENT_LOG_VERBOSE) LOG_EVENT("ignored", .did = new_did, .reason = "display and space mismatch");
         debug("%s: %d %lld did not match %d! ignoring event..\n", __FUNCTION__, g_display_manager.current_display_id, g_space_manager.current_space_id, expected_display_id);
         return;
     }
@@ -1114,6 +1176,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
         SLSSetMenuBarInsetAndAlpha(g_connection, 0, 1, alpha);
     }
 
+    LOG_EVENT("display_changed", .did = g_display_manager.current_display_id, .sid = g_space_manager.current_space_id);
     debug("%s: %d %lld\n", __FUNCTION__, g_display_manager.current_display_id, g_space_manager.current_space_id);
     struct view *view = space_manager_find_view(&g_space_manager, g_space_manager.current_space_id);
 
@@ -1144,6 +1207,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
 static EVENT_HANDLER(DISPLAY_ADDED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
+    LOG_EVENT("display_added", .did = did);
     debug("%s: %d\n", __FUNCTION__, did);
     space_manager_handle_display_add(&g_space_manager, did);
     window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, did);
@@ -1153,6 +1217,7 @@ static EVENT_HANDLER(DISPLAY_ADDED)
 static EVENT_HANDLER(DISPLAY_REMOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
+    LOG_EVENT("display_removed", .did = did);
     debug("%s: %d\n", __FUNCTION__, did);
     display_manager_remove_label_for_display(&g_display_manager, did);
     window_manager_handle_display_add_and_remove(&g_space_manager, &g_window_manager, display_manager_main_display_id());
@@ -1162,6 +1227,7 @@ static EVENT_HANDLER(DISPLAY_REMOVED)
 static EVENT_HANDLER(DISPLAY_MOVED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
+    LOG_EVENT("display_moved", .did = did);
     debug("%s: %d\n", __FUNCTION__, did);
     space_manager_mark_spaces_invalid(&g_space_manager);
     event_signal_push(SIGNAL_DISPLAY_MOVED, context);
@@ -1170,6 +1236,7 @@ static EVENT_HANDLER(DISPLAY_MOVED)
 static EVENT_HANDLER(DISPLAY_RESIZED)
 {
     uint32_t did = (uint32_t)(intptr_t) context;
+    LOG_EVENT("display_resized", .did = did);
     debug("%s: %d\n", __FUNCTION__, did);
     space_manager_mark_spaces_invalid_for_display(&g_space_manager, did);
     event_signal_push(SIGNAL_DISPLAY_RESIZED, context);
@@ -1218,6 +1285,7 @@ static EVENT_HANDLER(MOUSE_UP)
     if (mission_control_is_active() || !g_mouse_state.window) goto err;
 
     if (!__sync_bool_compare_and_swap(&g_mouse_state.window->id_ptr, &g_mouse_state.window->id, &g_mouse_state.window->id)) {
+        LOG_IGNORED(g_mouse_state.window->id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, g_mouse_state.window->id);
         goto err;
     }
@@ -1299,6 +1367,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
     if (!g_mouse_state.window)       goto out;
 
     if (!__sync_bool_compare_and_swap(&g_mouse_state.window->id_ptr, &g_mouse_state.window->id, &g_mouse_state.window->id)) {
+        LOG_IGNORED(g_mouse_state.window->id, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, g_mouse_state.window->id);
         mouse_clear_feedback(&g_mouse_state);
         g_mouse_state.window = NULL;
@@ -1442,6 +1511,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
             }
 
             if (window->id == target) goto out;
+            LOG_EVENT("focus_request", .wid = window->id, .other_wid = g_mouse_state.ffm_window_id, .reason = g_mouse_state.ffm_window_id ? "mouse_replace_pending" : "mouse", .result = "no_raise");
             window_manager_focus_window_without_raise(&window->application->psn, window->id);
             g_mouse_state.ffm_window_id = window->id;
         } else if (g_window_manager.ffm_mode == FFM_AUTORAISE) {
@@ -1471,6 +1541,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
                     if (window_sub_level(window->id) != window_sub_level(sub_window->id)) continue;
 
                     if (CGRectContainsRect(window->frame, sub_window->frame)) {
+                        if (event_log_level() == EVENT_LOG_VERBOSE) LOG_WINDOW("ignored", window, .other_wid = wid, .reason = "autoraise would occlude floating window");
                         occludes_window = true;
                         break;
                     }
@@ -1478,6 +1549,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
             }
 
             if (!occludes_window) {
+                LOG_EVENT("focus_request", .wid = window->id, .other_wid = g_mouse_state.ffm_window_id, .reason = g_mouse_state.ffm_window_id ? "mouse_replace_pending" : "mouse", .result = "raise");
                 window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
                 g_mouse_state.ffm_window_id = window->id;
             }
@@ -1491,6 +1563,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
 
         uint32_t wid = display_manager_focus_display_with_window_at_point(point);
         if (!wid) display_manager_set_active_display_id(cursor_did);
+        if (g_mouse_state.ffm_window_id && g_mouse_state.ffm_window_id != wid) LOG_EVENT("hover_replaced", .wid = wid, .other_wid = g_mouse_state.ffm_window_id, .did = cursor_did);
         g_mouse_state.ffm_window_id = wid;
     }
 
@@ -1521,6 +1594,7 @@ static EVENT_HANDLER(MISSION_CONTROL_SHOW_DESKTOP)
 
 static EVENT_HANDLER(MISSION_CONTROL_ENTER)
 {
+    LOG_EVENT("mission_control_enter");
     debug("%s:\n", __FUNCTION__);
     g_mission_control_mode = MISSION_CONTROL_MODE_SHOW;
 
@@ -1576,6 +1650,7 @@ static EVENT_HANDLER(MISSION_CONTROL_CHECK_FOR_EXIT)
 
 static EVENT_HANDLER(MISSION_CONTROL_EXIT)
 {
+    LOG_EVENT("mission_control_exit");
     debug("%s:\n", __FUNCTION__);
 
     if (g_window_manager.menubar_opacity != 1.0f) {
@@ -1593,6 +1668,7 @@ static EVENT_HANDLER(MISSION_CONTROL_EXIT)
 
 static EVENT_HANDLER(DOCK_DID_RESTART)
 {
+    LOG_EVENT("dock_did_restart");
     debug("%s:\n", __FUNCTION__);
 
     if (workspace_is_macos_monterey() ||
@@ -1616,6 +1692,7 @@ static EVENT_HANDLER(MENU_OPENED)
 
     ++application->open_menu_count;
     ++open_menu_count;
+    LOG_APP("hover_menu", application, .reason = "opened", .result = "suspended", LOG_VALUE("open", open_menu_count));
 }
 
 static EVENT_HANDLER(MENU_CLOSED)
@@ -1626,6 +1703,7 @@ static EVENT_HANDLER(MENU_CLOSED)
 
     --application->open_menu_count;
     --open_menu_count;
+    LOG_APP("hover_menu", application, .reason = "closed", .result = open_menu_count ? "suspended" : "unblocked", LOG_VALUE("open", open_menu_count));
 }
 
 static EVENT_HANDLER(MENU_BAR_HIDDEN_CHANGED)
@@ -1644,6 +1722,7 @@ static EVENT_HANDLER(DOCK_DID_CHANGE_PREF)
 
 static EVENT_HANDLER(SYSTEM_WOKE)
 {
+    LOG_EVENT("system_woke");
     debug("%s:\n", __FUNCTION__);
 
     struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
@@ -1675,7 +1754,9 @@ static EVENT_HANDLER(DAEMON_MESSAGE)
 
         if ((bytes_read == bytes_to_read) && (rsp = fdopen(param1, "w"))) {
             debug_message(__FUNCTION__, message);
+            event_log_command(message, bytes_read);
             handle_message(rsp, message);
+            event_log_result();
 
             fflush(rsp);
             fclose(rsp);

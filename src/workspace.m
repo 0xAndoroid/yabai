@@ -31,7 +31,9 @@ bool workspace_wait_for_space(uint32_t did, uint64_t sid)
         reached = display_space_id(did) == sid;
     }
     [space_changed unlock];
-    return reached || display_space_id(did) == sid;
+    bool arrived = reached || display_space_id(did) == sid;
+    LOG_EVENT("space_wait", .sid = sid, .did = did, .result = arrived ? "arrived" : "timeout");
+    return arrived;
 }
 
 bool workspace_use_macos_space_workaround(void)

@@ -444,6 +444,7 @@ bool space_manager_balance_space(struct space_manager *sm, uint64_t sid, uint32_
 
 struct view *space_manager_tile_window_on_space_with_insertion_point(struct space_manager *sm, struct window *window, uint64_t sid, uint32_t insertion_point)
 {
+    LOG_WINDOW("tile", window, .sid = sid, .other_wid = insertion_point);
     struct view *view = space_manager_find_view(sm, sid);
     if (view->layout == VIEW_FLOAT) return view;
 
@@ -672,6 +673,7 @@ uint64_t space_manager_active_space(void)
 
 void space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count)
 {
+    LOG_EVENT("move_list_to_space", .sid = sid, LOG_VALUE("count", window_count));
     if (SLSPerformAsynchronousBridgedWindowManagementOperation) {
         CFArrayRef window_list_ref = cfarray_of_cfnumbers(window_list, sizeof(uint32_t), window_count, kCFNumberSInt32Type);
         Class cls = objc_getClass("SLSBridgedMoveWindowsToManagedSpaceOperation");
@@ -693,6 +695,7 @@ void space_manager_move_window_list_to_space(uint64_t sid, uint32_t *window_list
 
 void space_manager_move_window_to_space(uint64_t sid, struct window *window)
 {
+    LOG_WINDOW("move_to_space", window, .sid = sid, .reason = SLSPerformAsynchronousBridgedWindowManagementOperation ? "bridge" : "legacy");
     if (SLSPerformAsynchronousBridgedWindowManagementOperation) {
         CFArrayRef window_list_ref = cfarray_of_cfnumbers(&window->id, sizeof(uint32_t), 1, kCFNumberSInt32Type);
         Class cls = objc_getClass("SLSBridgedMoveWindowsToManagedSpaceOperation");
@@ -779,15 +782,19 @@ static enum space_op_error space_manager_send_desktop_shortcut(uint32_t did, uin
 
     if (wid) {
         result = SPACE_OP_ERROR_WINDOW_MOVE;
-        if (CoreDockSendDragWindowMessage(1, wid) != noErr) goto restore;
+        OSStatus drag = CoreDockSendDragWindowMessage(1, wid);
+        LOG_EVENT("dock_drag_start", .wid = wid, .sid = sid, .did = did, LOG_VALUE("status", drag));
+        if (drag != noErr) goto restore;
     }
 
     CGEventPost(kCGHIDEventTap, down);
     CGEventPost(kCGHIDEventTap, up);
+    LOG_EVENT("desktop_shortcut", .wid = wid, .sid = sid, .did = did, LOG_VALUE("hotkey", key));
     bool arrived = workspace_wait_for_space(did, sid);
     if (wid) {
         OSStatus release = CoreDockSendDragWindowMessage(2, wid);
         *moved = arrived && window_is_only_on_space(wid, sid);
+        LOG_EVENT("dock_drag_end", .wid = wid, .sid = sid, .result = *moved ? "moved" : arrived ? "wrong_space" : "timeout", LOG_VALUE("status", release));
         if (release != noErr) result = SPACE_OP_ERROR_DRAG_CLEANUP;
         else if (*moved) result = SPACE_OP_ERROR_SUCCESS;
     } else {
@@ -798,6 +805,7 @@ restore:
     if (enable && SLSSetSymbolicHotKeyEnabled(key, false) != kCGErrorSuccess) result = SPACE_OP_ERROR_DRAG_CLEANUP;
 
 out:
+    LOG_EVENT("shortcut_result", .wid = wid, .sid = sid, .did = did, LOG_VALUE("error", result));
     if (down) CFRelease(down);
     if (up) CFRelease(up);
     return result;
@@ -822,7 +830,7 @@ static enum space_op_error space_manager_switch_passively(uint32_t did, uint64_t
         return space_manager_send_desktop_shortcut(did, to_sid, shortcut, 0, NULL);
     }
 
-    if (!space_manager_swipe_space(did, to_sid)) return SPACE_OP_ERROR_GESTURE;
+    if (!space_manager_swipe_space(did, to_sid)) { LOG_EVENT("swipe_failed", .sid = to_sid, .did = did, .reason = "dispatch"); return SPACE_OP_ERROR_GESTURE; }
     return workspace_wait_for_space(did, to_sid) ? SPACE_OP_ERROR_SUCCESS : SPACE_OP_ERROR_FOCUS_TIMEOUT;
 }
 
@@ -869,6 +877,7 @@ enum space_op_error space_manager_carry_window_to_space(struct window *window, u
 
     struct desktop_shortcut shortcut;
     enum space_op_error result = space_manager_prepare_carry(window, did, src_sid, dst_sid, origin_sid, mode, &shortcut);
+    LOG_WINDOW("carry_prepare", window, .sid = dst_sid, .from_sid = origin_sid, .did = did, LOG_VALUE("error", result));
     if (result != SPACE_OP_ERROR_SUCCESS) return result;
 
     bool return_to_origin = mode == WINDOW_SEND_BY_RULE && origin_sid != dst_sid;
@@ -881,6 +890,7 @@ enum space_op_error space_manager_carry_window_to_space(struct window *window, u
     // Dock needs a transition into the destination, even for a background window.
     if (origin_sid == dst_sid) {
         result = space_manager_switch_passively(did, origin_sid, src_sid);
+        LOG_WINDOW("carry_pre_switch", window, .sid = src_sid, .from_sid = origin_sid, .did = did, LOG_VALUE("error", result));
         if (result != SPACE_OP_ERROR_SUCCESS) return result;
         result = space_manager_prepare_carry(window, did, src_sid, dst_sid, src_sid, mode, &shortcut);
         if (result != SPACE_OP_ERROR_SUCCESS) return result;
@@ -889,6 +899,7 @@ enum space_op_error space_manager_carry_window_to_space(struct window *window, u
     result = space_manager_send_desktop_shortcut(did, dst_sid, shortcut, window->id, moved);
     if (result == SPACE_OP_ERROR_SUCCESS && *moved && return_to_origin) {
         result = space_manager_switch_passively(did, dst_sid, origin_sid);
+        LOG_WINDOW("carry_return", window, .sid = origin_sid, .from_sid = dst_sid, .did = did, LOG_VALUE("error", result));
     }
 
     // Even a bare Desktop shortcut can activate Finder on the switching display.
@@ -899,6 +910,7 @@ enum space_op_error space_manager_carry_window_to_space(struct window *window, u
         window_is_only_on_space(peer->id, display_space_id(cursor_did)) &&
         display_manager_cursor_display_id() == cursor_did && space_manager_active_space() == origin_sid &&
         !mission_control_is_active() && space_manager_mouse_idle()) {
+        LOG_WINDOW("focus_request", peer, .reason = "carry_restore", .result = "no_raise");
         _SLPSSetFrontProcessWithOptions(&peer->application->psn, peer->id, kCPSUserGenerated);
     }
     return result;
@@ -1171,6 +1183,7 @@ static bool space_manager_swipe_space(uint32_t did, uint64_t sid)
 {
     int cur_index = space_manager_mission_control_index(display_space_id(did));
     int new_index = space_manager_mission_control_index(sid);
+    LOG_EVENT("swipe_request", .sid = sid, .did = did, LOG_VALUE("steps", new_index - cur_index));
     if (!cur_index || !new_index) return false;
     int count = abs(new_index - cur_index);
     if (count == 0) return true;
@@ -1207,6 +1220,7 @@ static bool space_manager_swipe_space(uint32_t did, uint64_t sid)
 
         CGEventPost(kCGSessionEventTap, began);
         CGEventPost(kCGSessionEventTap, ended);
+        LOG_EVENT("swipe_posted", .sid = sid, .did = did, LOG_VALUE("step", i+1));
         CFRelease(began);
         CFRelease(ended);
     }
@@ -1220,14 +1234,18 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
     uint64_t deadline = __atomic_load_n(&__synthesized_gesture_deadline, __ATOMIC_ACQUIRE);
     uint64_t now = read_os_timer();
     if (now < deadline || !__sync_bool_compare_and_swap(&__synthesized_gesture_deadline, deadline, now + read_os_freq())) {
+        LOG_EVENT("swipe_failed", .sid = new_sid, .did = new_did, .reason = "gesture pending");
         return false;
     }
 
+    if (deadline) LOG_EVENT("swipe_guard_released", .reason = "expired");
     CGPoint point = display_center(new_did);
     bool focus_display = display_manager_cursor_display_id() != new_did;
     if (focus_display) CGWarpMouseCursorPosition(point);
     if (!space_manager_swipe_space(new_did, new_sid)) {
+        LOG_EVENT("swipe_failed", .sid = new_sid, .did = new_did, .reason = "dispatch");
         __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
+        LOG_EVENT("swipe_guard_released", .sid = new_sid, .did = new_did, .reason = "dispatch failed");
         return false;
     }
 
@@ -1260,6 +1278,7 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
         // The next command may already be queued ahead of SPACE_CHANGED.
         bool arrived = workspace_wait_for_space(new_did, sid);
         __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
+        LOG_EVENT("swipe_guard_released", .sid = sid, .did = new_did, .reason = arrived ? "arrived" : "timeout");
         if (!arrived) return SPACE_OP_ERROR_FOCUS_TIMEOUT;
         if (focus_display && space_manager_active_space() != sid) display_manager_focus_display(new_did, sid);
     }

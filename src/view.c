@@ -287,6 +287,7 @@ static void view_update_layer(struct view *view, bool release)
     }
 
     if (view->auto_layer == layer) return;
+    LOG_EVENT("view_layer", .sid = view->sid, .reason = release ? "release" : layer == LAYER_NORMAL ? "zoom" : "no_zoom", .result = layer == LAYER_NORMAL ? "normal" : "below");
     view->auto_layer = layer;
     for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
         for (int i = 0; i < node->window_count; ++i) {

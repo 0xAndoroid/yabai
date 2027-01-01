@@ -934,6 +934,7 @@ bool window_update_frame(struct window *window, uint64_t desktop)
     if (exited) window->ax_fullscreen = AX_FULLSCREEN_NONE;
     window->frame = frame;
     if (was_fullscreen != fullscreen) window_refresh_ax_state(window);
+    if (desktop && (frame_changed || was_fullscreen != fullscreen)) LOG_WINDOW("resized", window, .sid = desktop, LOG_FRAME(frame), LOG_VALUE("fullscreen", fullscreen));
     return frame_changed || was_fullscreen != fullscreen;
 }
 

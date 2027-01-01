@@ -70,6 +70,7 @@ uint32_t *space_window_list_for_connection(uint64_t *space_list, int space_count
 
     window_list = ts_resize(window_list, sizeof(uint32_t) * *count, sizeof(uint32_t) * window_count);
     *count = window_count;
+    if (!cid && !include_minimized && space_count == 1) event_log_order(space_list[0], window_list, window_count);
 
     CFRelease(query);
     CFRelease(iterator);

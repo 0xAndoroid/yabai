@@ -289,6 +289,8 @@ int main(int argc, char **argv)
         error("yabai: could not acquire lock-file! abort..\n");
     }
 
+    event_log_begin(MAJOR, MINOR, PATCH);
+
     if (!event_loop_begin(&g_event_loop)) {
         error("yabai: could not start event loop! abort..\n");
     }

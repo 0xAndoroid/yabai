@@ -137,6 +137,11 @@ Global Settings
 *debug_output* ['<BOOL_SEL>']::
     Enable output of debug information to stdout.
 
+*event_log* ['<off|on|verbose>']::
+    Write JSON lines to ~/Library/Logs/yabai/events.log. Keep one previous file, up to 8 MiB each. +
+    The default is 'on'. Window titles and free-form arguments are omitted. +
+    Use 'verbose' to include titles, full commands and reasons for ignored events.
+
 *external_bar* ['<main|all|off>:<top_padding>:<bottom_padding>']::
     Specify top and bottom padding for a potential custom bar that you may be running. +
     'main': Apply the given padding only to spaces located on the main display. +

@@ -128,6 +128,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
             bool follow_space = rule_effects_check_flag(effects, RULE_FOLLOW_SPACE) || effects->fullscreen == RULE_PROP_ON;
             enum window_send_mode mode = follow_space ? WINDOW_SEND_BY_RULE_AND_FOLLOW : WINDOW_SEND_BY_RULE;
             result = window_manager_send_window_to_space(sm, wm, window, sid, mode);
+            LOG_WINDOW("rule_placement", window, .sid = sid, LOG_VALUE("error", result));
             if (result == SPACE_OP_ERROR_SUCCESS && follow_space && space_manager_active_space() != sid) {
                 space_manager_focus_space(sid);
             }
@@ -158,6 +159,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
     }
 
     if (result == SPACE_OP_ERROR_SUCCESS && effects->fullscreen == RULE_PROP_ON) {
+        LOG_WINDOW("native_fullscreen", window, .reason = "rule", .result = "enter");
         AXUIElementSetAttributeValue(window->ref, kAXFullscreenAttribute, kCFBooleanTrue);
         window_set_rule_flag(window, WINDOW_RULE_FULLSCREEN);
     }
@@ -187,6 +189,7 @@ void window_manager_apply_manage_rules_to_window(struct space_manager *sm, struc
                     if (!rule_check_flag(&wm->rules[i], RULE_SUBROLE_VALID) && !string_equals(window_subrole, "AXStandardWindow")) continue;
                 }
 
+                LOG_WINDOW("rule_match", window, .reason = "manage", LOG_VALUE("index", i), .sid = wm->rules[i].effects.sid, .did = wm->rules[i].effects.did);
                 match = true;
                 rule_combine_effects(&wm->rules[i].effects, &effects);
 
@@ -212,6 +215,7 @@ void window_manager_apply_rules_to_window(struct space_manager *sm, struct windo
                     if (!rule_check_flag(&wm->rules[i], RULE_SUBROLE_VALID) && !string_equals(window_subrole, "AXStandardWindow")) continue;
                 }
 
+                LOG_WINDOW("rule_match", window, .reason = "effects", LOG_VALUE("index", i), .sid = wm->rules[i].effects.sid, .did = wm->rules[i].effects.did);
                 match = true;
                 rule_combine_effects(&wm->rules[i].effects, &effects);
 
@@ -445,7 +449,8 @@ void window_manager_move_window(struct window *window, float x, float y)
     CFTypeRef position_ref = AXValueCreate(kAXValueTypeCGPoint, (void *) &position);
     if (!position_ref) return;
 
-    AXUIElementSetAttributeValue(window->ref, kAXPositionAttribute, position_ref);
+    AXError status = AXUIElementSetAttributeValue(window->ref, kAXPositionAttribute, position_ref);
+    LOG_WINDOW("move_request", window, LOG_FRAME(CGRectMake(x, y, window->frame.size.width, window->frame.size.height)), LOG_VALUE("ax_error", status));
     CFRelease(position_ref);
 }
 
@@ -455,7 +460,8 @@ void window_manager_resize_window(struct window *window, float width, float heig
     CFTypeRef size_ref = AXValueCreate(kAXValueTypeCGSize, (void *) &size);
     if (!size_ref) return;
 
-    AXUIElementSetAttributeValue(window->ref, kAXSizeAttribute, size_ref);
+    AXError status = AXUIElementSetAttributeValue(window->ref, kAXSizeAttribute, size_ref);
+    LOG_WINDOW("resize_request", window, LOG_FRAME(CGRectMake(window->frame.origin.x, window->frame.origin.y, width, height)), LOG_VALUE("ax_error", status));
     CFRelease(size_ref);
 }
 
@@ -695,6 +701,7 @@ void window_manager_animate_window_list_async(struct window_capture *window_list
         }
 
         if (!CGSizeEqualToSize(context->animation_list[i].frame.size, CGSizeMake(window_list[i].w, window_list[i].h))) {
+            LOG_WINDOW("animation_target", window_list[i].window, LOG_FRAME(CGRectMake(window_list[i].x, window_list[i].y, window_list[i].w, window_list[i].h)));
             context->animation_list[i].window_ref = (AXUIElementRef) CFRetain(window_list[i].window->ref);
             context->animation_list[i].application_ref = (AXUIElementRef) CFRetain(window_list[i].window->application->ref);
         }
@@ -850,6 +857,7 @@ static void window_manager_set_window_frame_ax(AXUIElementRef application_ref, A
 
 void window_manager_set_window_frame(struct window *window, float x, float y, float width, float height)
 {
+    LOG_WINDOW("frame_request", window, LOG_FRAME(CGRectMake(x, y, width, height)));
     window_manager_set_window_frame_ax(window->application->ref, window->ref, x, y, width, height);
 }
 
@@ -1413,7 +1421,8 @@ void window_manager_focus_window_without_raise(ProcessSerialNumber *window_psn, 
         SLPSPostEventRecordTo(window_psn, g_event_bytes);
     }
 
-    _SLPSSetFrontProcessWithOptions(window_psn, window_id, kCPSUserGenerated);
+    CGError status = _SLPSSetFrontProcessWithOptions(window_psn, window_id, kCPSUserGenerated);
+    LOG_EVENT("set_front", .wid = window_id, LOG_VALUE("status", status));
     window_manager_make_key_window(window_psn, window_id);
 }
 
@@ -1422,9 +1431,11 @@ void window_manager_focus_window_with_raise(ProcessSerialNumber *window_psn, uin
     TIME_FUNCTION;
 
 #if 1
-    _SLPSSetFrontProcessWithOptions(window_psn, window_id, kCPSUserGenerated);
+    CGError status = _SLPSSetFrontProcessWithOptions(window_psn, window_id, kCPSUserGenerated);
+    LOG_EVENT("set_front", .wid = window_id, LOG_VALUE("status", status));
     window_manager_make_key_window(window_psn, window_id);
-    AXUIElementPerformAction(window_ref, kAXRaiseAction);
+    AXError raised = AXUIElementPerformAction(window_ref, kAXRaiseAction);
+    LOG_EVENT("raise", .wid = window_id, LOG_VALUE("ax_error", raised));
 #else
     scripting_addition_focus_window(window_id);
 #endif
@@ -1541,6 +1552,7 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
     debug("%s:%d %s - %s (%s:%s:%d)\n", __FUNCTION__, window->id, window->application->name, window_title, window_role, window_subrole, window->is_root);
 
     if (window_is_unknown(window)) {
+        LOG_IGNORED(window_id, "AXUnknown");
         debug("%s: ignoring AXUnknown window %s %d\n", __FUNCTION__, window->application->name, window->id);
         window_manager_remove_lost_focused_event(wm, window->id);
         window_destroy(window);
@@ -1552,6 +1564,7 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
     //
 
     if (!window_observe(window)) {
+        LOG_IGNORED(window_id, "could not observe");
         debug("%s: could not observe %s %d\n", __FUNCTION__, window->application->name, window->id);
         window_manager_remove_lost_focused_event(wm, window->id);
         window_unobserve(window);
@@ -1565,6 +1578,7 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
     }
 
     window_manager_add_window(wm, window);
+    LOG_WINDOW("window_created", window, LOG_VALUE("root", window->is_root));
 
     //
     // NOTE(asmvik): However, only **root windows** are eligible for management.
@@ -2053,8 +2067,10 @@ enum window_op_error window_manager_warp_window(struct space_manager *sm, struct
             if (wm->focused_window_id == a->id) {
                 struct window *next = window_manager_find_window_on_space_by_rank_filtering_window(wm, a_view->sid, 1, a->id);
                 if (next) {
+                    LOG_EVENT("focus_request", .wid = next->id, .reason = __func__, .result = "raise");
                     window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
                 } else {
+                    LOG_EVENT("focus_finder", .reason = __func__);
                     _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
                 }
             }
@@ -2124,8 +2140,10 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
         a_node->window_order[b_order_index] = a->id;
 
         if (a->id == wm->focused_window_id) {
+            LOG_EVENT("focus_request", .wid = b->id, .reason = __func__, .result = "raise");
             window_manager_focus_window_with_raise(&b->application->psn, b->id, b->ref);
         } else if (b->id == wm->focused_window_id) {
+            LOG_EVENT("focus_request", .wid = a->id, .reason = __func__, .result = "raise");
             window_manager_focus_window_with_raise(&a->application->psn, a->id, a->ref);
         }
 
@@ -2160,8 +2178,10 @@ enum window_op_error window_manager_swap_window(struct space_manager *sm, struct
         }
 
         if (a_visible && !b_visible && a->id == wm->focused_window_id) {
+            LOG_EVENT("focus_request", .wid = b->id, .reason = __func__, .result = "raise");
             window_manager_focus_window_with_raise(&b->application->psn, b->id, b->ref);
         } else if (b_visible && !a_visible && b->id == wm->focused_window_id) {
+            LOG_EVENT("focus_request", .wid = a->id, .reason = __func__, .result = "raise");
             window_manager_focus_window_with_raise(&a->application->psn, a->id, a->ref);
         }
     }
@@ -2214,7 +2234,8 @@ bool window_manager_close_window(struct window *window)
     AXUIElementCopyAttributeValue(window->ref, kAXCloseButtonAttribute, &button);
     if (!button) return false;
 
-    AXUIElementPerformAction(button, kAXPressAction);
+    AXError pressed = AXUIElementPerformAction(button, kAXPressAction);
+    LOG_WINDOW("close_request", window, LOG_VALUE("ax_error", pressed));
     CFRelease(button);
 
     return true;
@@ -2238,25 +2259,40 @@ static uint64_t window_manager_space_for_frame(CGRect frame)
 
 static bool window_manager_move_floating_window_to_display(struct window *window, CGRect frame, uint64_t src_sid, uint64_t dst_sid)
 {
-    if (scripting_addition_move_window_to_space(dst_sid, window->id)) return true;
+    if (scripting_addition_move_window_to_space(dst_sid, window->id)) {
+        LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .reason = "scripting_addition", .result = "accepted");
+        return true;
+    }
 
     // On macOS 27.3 the bridge rejects moves, and a float has no tile flush to reposition it.
     uint32_t src = space_display_id(src_sid);
     uint32_t dst = space_display_id(dst_sid);
     if (!src || !dst || src == dst || display_space_id(src) != src_sid || display_space_id(dst) != dst_sid ||
-        !space_is_user(src_sid) || !space_is_user(dst_sid) ||
-        !window->is_root || window_check_flag(window, WINDOW_FULLSCREEN | WINDOW_MINIMIZE | WINDOW_STICKY) ||
-        !window_ax_can_move(window) || window_is_sticky(window->id)) return false;
+        !space_is_user(src_sid) || !space_is_user(dst_sid)) {
+        LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "requires distinct visible desktops", .result = "refused");
+        return false;
+    }
+    if (!window->is_root || window_check_flag(window, WINDOW_FULLSCREEN | WINDOW_MINIMIZE | WINDOW_STICKY) ||
+        !window_ax_can_move(window) || window_is_sticky(window->id)) {
+        LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "window ineligible", .result = "refused");
+        return false;
+    }
 
     CGPoint origin = window_manager_floating_origin(frame, display_bounds_constrained(src, false), display_bounds_constrained(dst, false));
     window_manager_cancel_resize(window->id);
     AX_ENHANCED_UI_WORKAROUND(window->application->ref, { window_manager_move_window(window, origin.x, origin.y); });
 
     CFTypeRef position;
-    if (AXUIElementCopyAttributeValue(window->ref, kAXPositionAttribute, &position) != kAXErrorSuccess) return false;
+    if (AXUIElementCopyAttributeValue(window->ref, kAXPositionAttribute, &position) != kAXErrorSuccess) {
+        LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "AX position unavailable", .result = "unverified");
+        return false;
+    }
     bool read = AXValueGetValue(position, kAXValueTypeCGPoint, &frame.origin);
     CFRelease(position);
-    return read && window_manager_space_for_frame(frame) == dst_sid;
+    uint64_t actual = read ? window_manager_space_for_frame(frame) : 0;
+    bool moved = read && actual == dst_sid;
+    LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "AX position", .result = moved ? "moved" : read ? "wrong_destination" : "unverified", LOG_VALUE("actual_space", actual));
+    return moved;
 }
 
 enum space_op_error window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, enum window_send_mode mode)
@@ -2279,6 +2315,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         }
     }
 
+    LOG_WINDOW("send_window", window, .from_sid = src_sid, .sid = dst_sid, .reason = by_rule ? "rule" : move_float ? "float_display" : "command", LOG_VALUE("follow", mode == WINDOW_SEND_AND_FOLLOW || mode == WINDOW_SEND_BY_RULE_AND_FOLLOW));
     if (src_sid == dst_sid) {
         // A sticky window can list the target first without being placed there.
         if (carry && by_rule && (!dst_sid || !window_is_only_on_space(window->id, dst_sid))) return SPACE_OP_ERROR_INVALID_SRC;
@@ -2294,6 +2331,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
                           !application_focused_window(window->application));
         bool moved;
         result = space_manager_carry_window_to_space(window, src_sid, dst_sid, mode, &moved);
+        LOG_WINDOW("carry_result", window, .from_sid = src_sid, .sid = dst_sid, .result = moved ? "moved" : "not_moved", LOG_VALUE("error", result));
         if (!moved) return result;
 
         handoff = mode == WINDOW_SEND_BY_RULE && space_manager_active_space() == src_sid &&
@@ -2309,8 +2347,10 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
     if (handoff) {
         struct window *next = window_manager_find_window_on_space_by_rank_filtering_window(wm, src_sid, 1, window->id);
         if (next) {
+            LOG_EVENT("focus_request", .wid = next->id, .reason = __func__, .result = "raise");
             window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
         } else {
+            LOG_EVENT("focus_finder", .reason = __func__);
             _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
         }
     }
@@ -2339,6 +2379,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         !g_mouse_state.window && g_mouse_state.current_action == MOUSE_MODE_NONE &&
         !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) &&
         !CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight)) {
+        LOG_EVENT("focus_request", .wid = window->id, .reason = __func__, .result = "raise");
         window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
     }
 
@@ -2532,14 +2573,17 @@ void window_manager_toggle_window_native_fullscreen(struct window *window)
     // window and spin lock until a potential space animation has finished.
     //
 
+    LOG_EVENT("focus_request", .wid = window->id, .reason = __func__, .result = "raise");
     window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
     while (sid != space_manager_active_space()) { usleep(100000); }
 
 
     if (!window_is_fullscreen(window)) {
-        AXUIElementSetAttributeValue(window->ref, kAXFullscreenAttribute, kCFBooleanTrue);
+        AXError status = AXUIElementSetAttributeValue(window->ref, kAXFullscreenAttribute, kCFBooleanTrue);
+        LOG_WINDOW("native_fullscreen", window, .sid = sid, .result = "enter", LOG_VALUE("ax_error", status));
     } else {
-        AXUIElementSetAttributeValue(window->ref, kAXFullscreenAttribute, kCFBooleanFalse);
+        AXError status = AXUIElementSetAttributeValue(window->ref, kAXFullscreenAttribute, kCFBooleanFalse);
+        LOG_WINDOW("native_fullscreen", window, .sid = sid, .result = "exit", LOG_VALUE("ax_error", status));
     }
 
     //
@@ -2555,19 +2599,22 @@ static void window_manager_toggle_window_zoom(struct window_manager *wm, struct 
     TIME_FUNCTION;
 
     struct view *view = window_manager_find_managed_window(wm, window);
-    if (!view || view->layout != VIEW_BSP) return;
+    const char *kind = fullscreen ? "zoom_fullscreen" : "zoom_parent";
+    if (!view || view->layout != VIEW_BSP) { LOG_WINDOW(kind, window, .result = "ignored", .reason = view ? "not bsp" : "unmanaged"); return; }
 
     struct window_node *node = view_find_window_node(view, window->id);
     assert(node);
 
     struct window_node *target = fullscreen ? view->root : node->parent;
-    if (!target) return;
+    if (!target) { LOG_WINDOW(kind, window, .sid = view->sid, .result = "ignored", .reason = "root"); return; }
 
     bool same_zoom = node->zoom == target && node->zoom_parent == !fullscreen;
     node->zoom = same_zoom ? NULL : target;
     node->zoom_parent = node->zoom && !fullscreen;
+    LOG_WINDOW(kind, window, .sid = view->sid, .other_wid = wm->focused_window_id, .result = node->zoom ? "on" : "off", LOG_VALUE("stack_front", node->window_order[0]));
     view_update_layer(view, false);
     if (!space_is_visible(view->sid)) {
+        LOG_WINDOW("zoom_deferred", window, .sid = view->sid, .reason = "space hidden");
         view_set_flag(view, VIEW_IS_DIRTY);
         return;
     }
@@ -2579,7 +2626,10 @@ static void window_manager_toggle_window_zoom(struct window_manager *wm, struct 
     if (node->zoom && !application_is_hidden(window->application) && !window_is_minimized(window) &&
         window_is_only_on_space(window->id, view->sid) && space_is_visible(view->sid) &&
         __sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+        LOG_WINDOW("focus_request", window, .sid = view->sid, .reason = kind, .result = "raise");
         window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
+    } else if (node->zoom) {
+        LOG_WINDOW("focus_skipped", window, .sid = view->sid, .reason = "zoom target no longer eligible");
     }
 }
 
@@ -2610,12 +2660,14 @@ void window_manager_toggle_window_windowed_fullscreen(struct window *window)
         window->windowed_target = bounds;
         window_manager_animate_window((struct window_capture) { .window = window, .x = bounds.origin.x, .y = bounds.origin.y, .w = bounds.size.width, .h = bounds.size.height });
     }
+    LOG_WINDOW("windowed_fullscreen", window, .did = did, .result = window_check_flag(window, WINDOW_WINDOWED) ? "on" : "off");
 }
 
 void window_manager_toggle_window_expose(struct window *window)
 {
     TIME_FUNCTION;
 
+    LOG_EVENT("focus_request", .wid = window->id, .reason = __func__, .result = "raise");
     window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
     CoreDockSendNotification(CFSTR("com.apple.expose.front.awake"), 0);
 }
@@ -2683,19 +2735,23 @@ mode_0:;
 mode_1:;
         struct window *next = window_manager_find_window_on_space_by_rank_filtering_window(wm, sid, 1, window->id);
         if (next) {
+            LOG_EVENT("focus_request", .wid = next->id, .reason = __func__, .result = "raise");
             window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
         } else {
+            LOG_EVENT("focus_finder", .reason = __func__);
             _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
         }
         scripting_addition_order_window(window->id, 0, 0);
     } else if (visible_space && !ordered_in) {
 mode_2:;
         scripting_addition_order_window(window->id, 1, 0);
+        LOG_EVENT("focus_request", .wid = window->id, .reason = __func__, .result = "raise");
         window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
     } else {
 mode_3:;
         space_manager_move_window_to_space(sid, window);
         scripting_addition_order_window(window->id, 1, 0);
+        LOG_EVENT("focus_request", .wid = window->id, .reason = __func__, .result = "raise");
         window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
     }
 
@@ -2982,6 +3038,7 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
                 window_manager_add_existing_application_windows(sm, wm, application, -1);
             } else {
                 if (application->ax_retry) {
+                    LOG_APP("launch_retry", application, .result = "busy", LOG_VALUE("attempt", 0));
                     process->started_before_yabai = true;
                     application_retry_launch(process, 0);
                 }
@@ -2997,6 +3054,7 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
 
     struct window *window = window_manager_focused_window(wm);
     if (window) {
+        LOG_WINDOW("focused", window, .reason = "startup", .sid = sm->current_space_id);
         wm->last_window_id = window->id;
         wm->focused_window_id = window->id;
         wm->focused_window_psn = window->application->psn;

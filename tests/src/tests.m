@@ -12,6 +12,7 @@ typedef TEST_SIG(function);
 #define TEST_CHECK(r, e) if ((r) != (e)) { printf("                   \e[1;33m%s\e[m\e[1;31m#%d %s == %s\e[m \e[1;31m(%d == %d)\e[m\n", test_name, __LINE__, #r, #e, r, e); result = false; }
 
 #include "area.c"
+#include "event_log.c"
 
 TEST_FUNC(view_zoom_layer,
 {
@@ -136,6 +137,7 @@ TEST_FUNC(zoom_through_collapse_and_split,
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
     TEST_ENTRY(display_area_is_in_direction)                   \
+    TEST_ENTRY(event_log_privacy)                              \
     TEST_ENTRY(closest_display_in_direction)                   \
     TEST_ENTRY(view_zoom_layer)                                \
     TEST_ENTRY(menu_focus_mode)                                \

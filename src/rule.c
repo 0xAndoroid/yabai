@@ -161,6 +161,7 @@ void rule_apply(struct rule *rule)
     table_for (struct window *window, g_window_manager.window, {
         if (window->is_root) {
             if (window_manager_rule_matches_window(rule, window, window_title_ts(window), window_role_ts(window), window_subrole_ts(window))) {
+                LOG_WINDOW("rule_match", window, .reason = "apply", .sid = rule->effects.sid, .did = rule->effects.did);
                 window_manager_apply_manage_rule_effects_to_window(&g_space_manager, &g_window_manager, window, &rule->effects);
 
                 if (window_manager_is_window_eligible(window)) {

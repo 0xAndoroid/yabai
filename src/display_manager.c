@@ -443,6 +443,7 @@ uint32_t display_manager_focus_display_with_window_at_point(CGPoint point)
 
     SLSGetWindowOwner(g_connection, element_id, &element_connection);
     SLSGetConnectionPSN(element_connection, &element_psn);
+    LOG_EVENT("focus_request", .wid = element_id, .reason = "mouse_display", .result = "raise");
     window_manager_focus_window_with_raise(&element_psn, element_id, element_ref);
     CFRelease(element_ref);
     return element_id;
@@ -464,7 +465,9 @@ void display_manager_set_active_display_id(uint32_t did)
 void display_manager_focus_display(uint32_t did, uint64_t sid)
 {
     struct window *window = window_manager_find_window_on_space_by_rank_filtering_window(&g_window_manager, sid, 1, 0);
+    LOG_EVENT("display_focus", .did = did, .sid = sid, .wid = window ? window->id : 0, .reason = window ? "display_rank" : "no_tracked_window", .result = window ? "raise" : "warp_without_click");
     if (window) {
+        LOG_EVENT("focus_request", .wid = window->id, .reason = "display_rank", .result = "raise");
         window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
         window_manager_center_mouse(&g_window_manager, window);
         display_manager_set_active_display_id(did);
@@ -474,6 +477,7 @@ void display_manager_focus_display(uint32_t did, uint64_t sid)
         display_manager_set_active_display_id(did);
 
         if (space_manager_active_space() != display_space_id(did)) {
+            LOG_EVENT("focus_finder", .did = did, .sid = sid, .reason = "display still inactive");
             // An untracked window can still receive a click on an apparently empty Desktop.
             _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
         }

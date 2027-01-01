@@ -424,7 +424,13 @@ out:
 
 #define sa_payload_init() char bytes[SA_SOCKET_BUFF_LEN]; int16_t length = 1+sizeof(length)
 #define pack(v) memcpy(bytes+length, &v, sizeof(v)); length += sizeof(v)
-#define sa_payload_send(op) *(int16_t*)bytes = length-sizeof(length), bytes[sizeof(length)] = op, scripting_addition_send_bytes(bytes, length)
+#define sa_payload_send(op, ...) ({ \
+    *(int16_t*)bytes = length-sizeof(length); \
+    bytes[sizeof(length)] = (op); \
+    bool sent = scripting_addition_send_bytes(bytes, length); \
+    LOG_EVENT("scripting_addition", .reason = __func__, .result = sent ? "sent" : "failed", __VA_ARGS__); \
+    sent; \
+})
 
 static bool scripting_addition_send_bytes(char *bytes, int length)
 {
@@ -468,7 +474,7 @@ bool scripting_addition_focus_space(uint64_t sid)
 
     sa_payload_init();
     pack(sid);
-    bool result = (sa_payload_send(SA_OPCODE_SPACE_FOCUS));
+    bool result = (sa_payload_send(SA_OPCODE_SPACE_FOCUS, .sid = sid));
 
     if (window_count) {
         for (int i = window_count - 1; i >= 0; --i) {
@@ -484,14 +490,14 @@ bool scripting_addition_create_space(uint64_t sid)
 {
     sa_payload_init();
     pack(sid);
-    return sa_payload_send(SA_OPCODE_SPACE_CREATE);
+    return sa_payload_send(SA_OPCODE_SPACE_CREATE, .sid = sid);
 }
 
 bool scripting_addition_destroy_space(uint64_t sid)
 {
     sa_payload_init();
     pack(sid);
-    return sa_payload_send(SA_OPCODE_SPACE_DESTROY);
+    return sa_payload_send(SA_OPCODE_SPACE_DESTROY, .sid = sid);
 }
 
 bool scripting_addition_move_space_to_display(uint64_t src_sid, uint64_t dst_sid, uint64_t src_prev_sid, bool focus)
@@ -501,7 +507,7 @@ bool scripting_addition_move_space_to_display(uint64_t src_sid, uint64_t dst_sid
     pack(dst_sid);
     pack(src_prev_sid);
     pack(focus);
-    return sa_payload_send(SA_OPCODE_SPACE_MOVE);
+    return sa_payload_send(SA_OPCODE_SPACE_MOVE, .sid = dst_sid, .from_sid = src_sid);
 }
 
 bool scripting_addition_move_space_after_space(uint64_t src_sid, uint64_t dst_sid, bool focus)
@@ -512,7 +518,7 @@ bool scripting_addition_move_space_after_space(uint64_t src_sid, uint64_t dst_si
     pack(dst_sid);
     pack(dummy_sid);
     pack(focus);
-    return sa_payload_send(SA_OPCODE_SPACE_MOVE);
+    return sa_payload_send(SA_OPCODE_SPACE_MOVE, .sid = dst_sid, .from_sid = src_sid);
 }
 
 bool scripting_addition_move_window(uint32_t wid, int x, int y)
@@ -521,7 +527,7 @@ bool scripting_addition_move_window(uint32_t wid, int x, int y)
     pack(wid);
     pack(x);
     pack(y);
-    return sa_payload_send(SA_OPCODE_WINDOW_MOVE);
+    return sa_payload_send(SA_OPCODE_WINDOW_MOVE, .wid = wid, LOG_FRAME(CGRectMake(x, y, 0, 0)));
 }
 
 bool scripting_addition_set_opacity(uint32_t wid, float opacity, float duration)
@@ -530,7 +536,7 @@ bool scripting_addition_set_opacity(uint32_t wid, float opacity, float duration)
     pack(wid);
     pack(opacity);
     pack(duration);
-    return sa_payload_send(duration > 0.0f ? SA_OPCODE_WINDOW_OPACITY_FADE : SA_OPCODE_WINDOW_OPACITY);
+    return sa_payload_send(duration > 0.0f ? SA_OPCODE_WINDOW_OPACITY_FADE : SA_OPCODE_WINDOW_OPACITY, .wid = wid);
 }
 
 bool scripting_addition_set_layer(uint32_t wid, int layer)
@@ -538,7 +544,7 @@ bool scripting_addition_set_layer(uint32_t wid, int layer)
     sa_payload_init();
     pack(wid);
     pack(layer);
-    return sa_payload_send(SA_OPCODE_WINDOW_LAYER);
+    return sa_payload_send(SA_OPCODE_WINDOW_LAYER, .wid = wid, LOG_VALUE("layer", layer));
 }
 
 bool scripting_addition_set_sticky(uint32_t wid, bool sticky)
@@ -546,7 +552,7 @@ bool scripting_addition_set_sticky(uint32_t wid, bool sticky)
     sa_payload_init();
     pack(wid);
     pack(sticky);
-    return sa_payload_send(SA_OPCODE_WINDOW_STICKY);
+    return sa_payload_send(SA_OPCODE_WINDOW_STICKY, .wid = wid, LOG_VALUE("sticky", sticky));
 }
 
 bool scripting_addition_set_shadow(uint32_t wid, bool shadow)
@@ -554,14 +560,14 @@ bool scripting_addition_set_shadow(uint32_t wid, bool shadow)
     sa_payload_init();
     pack(wid);
     pack(shadow);
-    return sa_payload_send(SA_OPCODE_WINDOW_SHADOW);
+    return sa_payload_send(SA_OPCODE_WINDOW_SHADOW, .wid = wid, LOG_VALUE("shadow", shadow));
 }
 
 bool scripting_addition_focus_window(uint32_t wid)
 {
     sa_payload_init();
     pack(wid);
-    return sa_payload_send(SA_OPCODE_WINDOW_FOCUS);
+    return sa_payload_send(SA_OPCODE_WINDOW_FOCUS, .wid = wid);
 }
 
 bool scripting_addition_scale_window(uint32_t wid, float x, float y, float w, float h)
@@ -572,7 +578,7 @@ bool scripting_addition_scale_window(uint32_t wid, float x, float y, float w, fl
     pack(y);
     pack(w);
     pack(h);
-    return sa_payload_send(SA_OPCODE_WINDOW_SCALE);
+    return sa_payload_send(SA_OPCODE_WINDOW_SCALE, .wid = wid, LOG_FRAME(CGRectMake(x, y, w, h)));
 }
 
 bool scripting_addition_swap_window_proxy_in(struct window_animation *animation_list, int animation_count)
@@ -588,7 +594,7 @@ bool scripting_addition_swap_window_proxy_in(struct window_animation *animation_
             pack(animation_list[i].proxy.id);
         }
     }
-    return sa_payload_send(SA_OPCODE_WINDOW_SWAP_PROXY_IN);
+    return sa_payload_send(SA_OPCODE_WINDOW_SWAP_PROXY_IN, LOG_VALUE("count", animation_count));
 }
 
 bool scripting_addition_swap_window_proxy_out(struct window_animation *animation_list, int animation_count)
@@ -604,7 +610,7 @@ bool scripting_addition_swap_window_proxy_out(struct window_animation *animation
             pack(animation_list[i].proxy.id);
         }
     }
-    return sa_payload_send(SA_OPCODE_WINDOW_SWAP_PROXY_OUT);
+    return sa_payload_send(SA_OPCODE_WINDOW_SWAP_PROXY_OUT, LOG_VALUE("count", animation_count));
 }
 
 bool scripting_addition_order_window(uint32_t a_wid, int order, uint32_t b_wid)
@@ -613,7 +619,7 @@ bool scripting_addition_order_window(uint32_t a_wid, int order, uint32_t b_wid)
     pack(a_wid);
     pack(order);
     pack(b_wid);
-    return sa_payload_send(SA_OPCODE_WINDOW_ORDER);
+    return sa_payload_send(SA_OPCODE_WINDOW_ORDER, .wid = a_wid, .other_wid = b_wid, LOG_VALUE("order", order));
 }
 
 bool scripting_addition_order_window_in(uint32_t *window_list, int window_count)
@@ -631,7 +637,7 @@ bool scripting_addition_order_window_in(uint32_t *window_list, int window_count)
             pack(window_list[i]);
         }
     }
-    return sa_payload_send(SA_OPCODE_WINDOW_ORDER_IN);
+    return sa_payload_send(SA_OPCODE_WINDOW_ORDER_IN, LOG_VALUE("count", window_count));
 }
 
 bool scripting_addition_move_window_list_to_space(uint64_t sid, uint32_t *window_list, int window_count)
@@ -642,7 +648,7 @@ bool scripting_addition_move_window_list_to_space(uint64_t sid, uint32_t *window
     for (int i = 0; i < window_count; ++i) {
         pack(window_list[i]);
     }
-    return sa_payload_send(SA_OPCODE_WINDOW_LIST_TO_SPACE);
+    return sa_payload_send(SA_OPCODE_WINDOW_LIST_TO_SPACE, .sid = sid, LOG_VALUE("count", window_count));
 }
 
 bool scripting_addition_move_window_to_space(uint64_t sid, uint32_t wid)
@@ -650,7 +656,7 @@ bool scripting_addition_move_window_to_space(uint64_t sid, uint32_t wid)
     sa_payload_init();
     pack(sid);
     pack(wid);
-    return sa_payload_send(SA_OPCODE_WINDOW_TO_SPACE);
+    return sa_payload_send(SA_OPCODE_WINDOW_TO_SPACE, .wid = wid, .sid = sid);
 }
 
 #undef sa_payload_init

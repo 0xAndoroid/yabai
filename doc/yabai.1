@@ -176,6 +176,15 @@ Get or set the value of <space setting>.
 Enable output of debug information to stdout.
 .RE
 .sp
+\fBevent_log\fP [\fI<off|on|verbose>\fP]
+.RS 4
+Write JSON lines to ~/Library/Logs/yabai/events.log. Keep one previous file, up to 8 MiB each.
+.br
+The default is \fIon\fP. Window titles and free\-form arguments are omitted.
+.br
+Use \fIverbose\fP to include titles, full commands and reasons for ignored events.
+.RE
+.sp
 \fBexternal_bar\fP [\fI<main|all|off>:<top_padding>:<bottom_padding>\fP]
 .RS 4
 Specify top and bottom padding for a potential custom bar that you may be running.
