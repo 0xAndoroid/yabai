@@ -1717,6 +1717,13 @@ static EVENT_HANDLER(MENU_OPENED)
     struct application *application = window_manager_find_application(&g_window_manager, (pid_t)(intptr_t) context);
     if (!application) return;
 
+    // A busy app can accept the open subscription and time out on the close.
+    // Without a close to balance it, counting the open would block hover for good.
+    if (!(application->notification & (1 << AX_APPLICATION_WINDOW_MENU_CLOSED_INDEX))) {
+        LOG_APP("hover_menu", application, .reason = "opened", .result = "ignored_no_close_subscription", LOG_VALUE("open", open_menu_count));
+        return;
+    }
+
     ++application->open_menu_count;
     ++open_menu_count;
     LOG_APP("hover_menu", application, .reason = "opened", .result = "suspended", LOG_VALUE("open", open_menu_count));

@@ -49,10 +49,17 @@ TEST_FUNC(menu_focus_mode,
 {
     struct application app = { .pid = 1 };
     struct application other = { .pid = 2 };
+    struct application busy = { .pid = 3 };
+    app.notification = other.notification = 1 << AX_APPLICATION_WINDOW_MENU_CLOSED_INDEX;
+    busy.notification = 1 << AX_APPLICATION_WINDOW_MENU_OPENED_INDEX;
     table_init(&g_window_manager.application, 4, hash_wm, compare_wm);
     window_manager_add_application(&g_window_manager, &app);
     window_manager_add_application(&g_window_manager, &other);
+    window_manager_add_application(&g_window_manager, &busy);
     enum ffm_mode saved = g_window_manager.ffm_mode;
+
+    EVENT_HANDLER_MENU_OPENED((void *)(intptr_t) busy.pid, 0);
+    TEST_CHECK(open_menu_count, 0);
 
     g_window_manager.ffm_mode = FFM_AUTOFOCUS;
     EVENT_HANDLER_MENU_OPENED((void *)(intptr_t) app.pid, 0);
