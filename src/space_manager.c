@@ -450,7 +450,9 @@ struct view *space_manager_tile_window_on_space_with_insertion_point(struct spac
     struct window_node *node = view_add_window_node_with_insertion_point(view, window, insertion_point);
     assert(node);
 
-    if (space_is_visible(view->sid)) {
+    if (view_is_dirty(view)) {
+        view_flush(view);
+    } else if (space_is_visible(view->sid)) {
         window_node_flush(node);
     } else {
         view_set_flag(view, VIEW_IS_DIRTY);

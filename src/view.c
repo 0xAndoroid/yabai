@@ -781,6 +781,9 @@ void view_stack_window_node(struct window_node *node, struct window *window)
 
 struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point)
 {
+    // A Dock carry can land before SPACE_CHANGED refreshes the display bounds.
+    if (view_is_invalid(view) && space_is_visible(view->sid)) view_update(view);
+
     if (!window_node_is_occupied(view->root) &&
         window_node_is_leaf(view->root)) {
         view->root->window_list[0] = window->id;

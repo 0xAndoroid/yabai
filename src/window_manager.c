@@ -2793,6 +2793,7 @@ void window_manager_validate_and_check_for_windows_on_space(struct space_manager
     //
 
     if (space_is_visible(view->sid) && view_is_dirty(view)) {
+        if (view_is_invalid(view)) view_update(view);
         window_node_flush(view->root);
         view_clear_flag(view, VIEW_IS_DIRTY);
     }
