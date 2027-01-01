@@ -1160,6 +1160,7 @@ static EVENT_HANDLER(DISPLAY_CHANGED)
 
     g_display_manager.last_display_id = g_display_manager.current_display_id;
     g_display_manager.current_display_id = new_did;
+    if (g_mouse_state.ffm_display_id == new_did) g_mouse_state.ffm_display_id = 0;
 
     g_space_manager.last_space_id = g_space_manager.current_space_id;
     g_space_manager.current_space_id = display_space_id(g_display_manager.current_display_id);
@@ -1475,6 +1476,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
     struct window *window = window_manager_find_window_at_point(&g_window_manager, point);
 
     if (window) {
+        g_mouse_state.ffm_display_id = 0;
         // An AX confirmation can arrive after the last move, or never arrive for a non-key panel.
         uint32_t target = g_mouse_state.ffm_window_id ? g_mouse_state.ffm_window_id : g_window_manager.focused_window_id;
         if (window->id == target) goto out;
@@ -1556,6 +1558,8 @@ static EVENT_HANDLER(MOUSE_MOVED)
         }
     } else {
         uint32_t cursor_did = display_manager_point_display_id(point);
+        if (g_mouse_state.ffm_display_id == cursor_did) goto out;
+        g_mouse_state.ffm_display_id = 0;
         if (g_display_manager.current_display_id == cursor_did) goto out;
 
         CGRect bounds = display_bounds_constrained(cursor_did, false);
@@ -1565,6 +1569,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
         if (!wid) display_manager_set_active_display_id(cursor_did);
         if (g_mouse_state.ffm_window_id && g_mouse_state.ffm_window_id != wid) LOG_EVENT("hover_replaced", .wid = wid, .other_wid = g_mouse_state.ffm_window_id, .did = cursor_did);
         g_mouse_state.ffm_window_id = wid;
+        g_mouse_state.ffm_display_id = cursor_did;
     }
 
 out:

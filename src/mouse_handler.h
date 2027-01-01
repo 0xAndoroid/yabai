@@ -76,6 +76,7 @@ struct mouse_state
     struct window *window;
     CGRect window_frame;
     uint32_t ffm_window_id;
+    uint32_t ffm_display_id;
     uint8_t direction;
     struct window_node feedback_node;
 };
