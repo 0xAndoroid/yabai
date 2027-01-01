@@ -140,6 +140,7 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     uint64_t sid;
     int level;
     int sub_level;
+    bool is_sticky;
 
     if ((flags & WINDOW_PROPERTY_PID) ||
         (flags & WINDOW_PROPERTY_APP)) {
@@ -149,8 +150,13 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
 
     if ((flags & WINDOW_PROPERTY_DISPLAY) ||
         (flags & WINDOW_PROPERTY_SPACE) ||
-        (flags & WINDOW_PROPERTY_IS_FULLSCREEN)) {
+        (flags & WINDOW_PROPERTY_IS_FULLSCREEN) ||
+        (flags & WINDOW_PROPERTY_IS_VISIBLE)) {
         sid = window_space(wid);
+    }
+
+    if ((flags & WINDOW_PROPERTY_IS_STICKY) || (flags & WINDOW_PROPERTY_IS_VISIBLE)) {
+        is_sticky = window_is_sticky(wid);
     }
 
     if ((flags & WINDOW_PROPERTY_LEVEL) ||
@@ -375,7 +381,10 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_IS_VISIBLE) {
         if (did_output) fprintf(rsp, ",\n");
 
-        fprintf(rsp, "\t\"is-visible\":%s", json_bool(false));
+        uint8_t ordered_in = 0;
+        SLSWindowIsOrderedIn(g_connection, wid, &ordered_in);
+        bool visible = ordered_in && (is_sticky || (sid && space_is_visible(sid)));
+        fprintf(rsp, "\t\"is-visible\":%s", json_bool(visible));
         did_output = true;
     }
 
@@ -403,7 +412,6 @@ void window_nonax_serialize(FILE *rsp, uint32_t wid, uint64_t flags)
     if (flags & WINDOW_PROPERTY_IS_STICKY) {
         if (did_output) fprintf(rsp, ",\n");
 
-        bool is_sticky = window_is_sticky(wid);
         fprintf(rsp, "\t\"is-sticky\":%s", json_bool(is_sticky));
         did_output = true;
     }
