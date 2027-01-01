@@ -496,7 +496,7 @@ bool display_manager_focus_desktop(uint32_t did, uint64_t sid, bool warp)
     if (warp) CGWarpMouseCursorPosition(display_center(did));
     display_manager_set_active_display_id(did);
     window_manager_focus_window_without_raise(&g_process_manager.finder_psn, desktop);
-    return space_manager_active_space() == sid && display_manager_active_display_id() == did;
+    return true;
 }
 
 bool display_manager_focus_display(uint32_t did, uint64_t sid)
@@ -511,7 +511,7 @@ bool display_manager_focus_display(uint32_t did, uint64_t sid)
         return true;
     }
 
-    return display_manager_focus_desktop(did, sid, true);
+    return display_manager_focus_desktop(did, sid, true) && workspace_wait_for_display(did, sid);
 }
 
 enum space_op_error display_manager_focus_space(uint32_t did, uint64_t sid)

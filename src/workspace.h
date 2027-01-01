@@ -36,6 +36,7 @@ int workspace_display_notch_height(uint32_t did);
 pid_t workspace_get_dock_pid(void);
 bool workspace_event_handler_begin(void **context);
 bool workspace_wait_for_space(uint32_t did, uint64_t sid);
+bool workspace_wait_for_display(uint32_t did, uint64_t sid);
 bool workspace_use_macos_space_workaround(void);
 
 #endif

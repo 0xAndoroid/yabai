@@ -36,6 +36,19 @@ bool workspace_wait_for_space(uint32_t did, uint64_t sid)
     return arrived;
 }
 
+bool workspace_wait_for_display(uint32_t did, uint64_t sid)
+{
+    // Finder may still report its previous key window until the menu bar follows the desktop.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:1.0];
+    [space_changed lock];
+    bool reached = display_manager_active_display_id() == did && space_manager_active_space() == sid;
+    while (!reached && ![NSThread isMainThread] && [space_changed waitUntilDate:deadline]) {
+        reached = display_manager_active_display_id() == did && space_manager_active_space() == sid;
+    }
+    [space_changed unlock];
+    return reached || (display_manager_active_display_id() == did && space_manager_active_space() == sid);
+}
+
 bool workspace_use_macos_space_workaround(void)
 {
     NSOperatingSystemVersion os_version = [[NSProcessInfo processInfo] operatingSystemVersion];
@@ -302,6 +315,9 @@ extern struct event_loop g_event_loop;
 
 - (void)activeDisplayDidChange:(NSNotification *)notification
 {
+    [space_changed lock];
+    [space_changed signal];
+    [space_changed unlock];
     event_loop_post(&g_event_loop, DISPLAY_CHANGED, NULL, 0);
 }
 
