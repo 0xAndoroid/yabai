@@ -9,13 +9,13 @@ static OBSERVER_CALLBACK(application_notification_handler)
         event_loop_post(&g_event_loop, WINDOW_CREATED, (void *) CFRetain(element), 0);
     } else if (CFEqual(notification, kAXFocusedWindowChangedNotification)) {
         __atomic_store_n(&__pending_window_focus, true, __ATOMIC_RELEASE);
-        event_loop_post(&g_event_loop, WINDOW_FOCUSED, (void *)(intptr_t) ax_window_id(element), 0);
+        event_loop_post(&g_event_loop, WINDOW_FOCUSED, (void *) CFRetain(element), WINDOW_EVENT_AX_ELEMENT);
     } else if (CFEqual(notification, kAXWindowMovedNotification)) {
-        event_loop_post(&g_event_loop, WINDOW_MOVED, (void *)(intptr_t) ax_window_id(element), 0);
+        event_loop_post(&g_event_loop, WINDOW_MOVED, (void *) CFRetain(element), WINDOW_EVENT_AX_ELEMENT);
     } else if (CFEqual(notification, kAXWindowResizedNotification)) {
-        event_loop_post(&g_event_loop, WINDOW_RESIZED, (void *)(intptr_t) ax_window_id(element), 0);
+        event_loop_post(&g_event_loop, WINDOW_RESIZED, (void *) CFRetain(element), WINDOW_EVENT_AX_ELEMENT);
     } else if (CFEqual(notification, kAXTitleChangedNotification)) {
-        event_loop_post(&g_event_loop, WINDOW_TITLE_CHANGED, (void *)(intptr_t) ax_window_id(element), 0);
+        event_loop_post(&g_event_loop, WINDOW_TITLE_CHANGED, (void *) CFRetain(element), WINDOW_EVENT_AX_ELEMENT);
     } else if (CFEqual(notification, kAXMenuOpenedNotification)) {
         event_loop_post(&g_event_loop, MENU_OPENED, context, 0);
     } else if (CFEqual(notification, kAXMenuClosedNotification)) {

@@ -643,10 +643,21 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
     }
 }
 
+// Resolve AX elements here: the observer shares the main run loop with the blocking mouse tap.
+static uint32_t window_event_id(void *context, enum window_event_context type)
+{
+    if (type == WINDOW_EVENT_ID) return (uint32_t)(intptr_t) context;
+
+    uint32_t window_id = ax_window_id(context);
+    CFRelease(context);
+    return window_id;
+}
+
 static EVENT_HANDLER(WINDOW_FOCUSED)
 {
+    uint32_t window_id = window_event_id(context, param1);
     __atomic_store_n(&__pending_window_focus, false, __ATOMIC_RELEASE);
-    uint32_t window_id = (uint32_t)(intptr_t) context;
+    if (!window_id) return;
 
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) {
@@ -684,7 +695,7 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
 
 static EVENT_HANDLER(WINDOW_MOVED)
 {
-    uint32_t window_id = (uint32_t)(intptr_t) context;
+    uint32_t window_id = window_event_id(context, param1);
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) return;
 
@@ -758,7 +769,7 @@ static void window_reconcile_grid(struct window *window, struct view *view)
 
 static EVENT_HANDLER(WINDOW_RESIZED)
 {
-    uint32_t window_id = (uint32_t)(intptr_t) context;
+    uint32_t window_id = window_event_id(context, param1);
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) return;
 
@@ -884,7 +895,7 @@ static EVENT_HANDLER(WINDOW_DEMINIMIZED)
 
 static EVENT_HANDLER(WINDOW_TITLE_CHANGED)
 {
-    uint32_t window_id = (uint32_t)(intptr_t) context;
+    uint32_t window_id = window_event_id(context, param1);
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) return;
 

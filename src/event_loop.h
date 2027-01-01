@@ -52,6 +52,12 @@ enum event_type
 #undef EVENT_TYPE_ENTRY
 };
 
+enum window_event_context
+{
+    WINDOW_EVENT_ID,
+    WINDOW_EVENT_AX_ELEMENT
+};
+
 struct event
 {
     enum event_type type;
