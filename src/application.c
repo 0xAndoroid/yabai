@@ -42,14 +42,19 @@ static OBSERVER_CALLBACK(application_notification_handler)
 
 bool application_observe(struct application *application)
 {
-    if (AXObserverCreate(application->pid, application_notification_handler, &application->observer_ref) == kAXErrorSuccess) {
+    AXError error = AXObserverCreate(application->pid, application_notification_handler, &application->observer_ref);
+    application->ax_retry = error == kAXErrorCannotComplete;
+    if (error == kAXErrorSuccess) {
         for (int i = 0; i < array_count(ax_application_notification); ++i) {
             AXError result = AXObserverAddNotification(application->observer_ref, application->ref, ax_application_notification[i], (void *)(intptr_t) application->pid);
             if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
                 application->notification |= 1 << i;
             } else {
-                if (result == kAXErrorCannotComplete) application->ax_retry = true;
                 debug("%s: error '%s' for application '%s' and notification '%s'\n", __FUNCTION__, ax_error_str[-result], application->name, ax_application_notification_str[i]);
+                if (result == kAXErrorCannotComplete) {
+                    application->ax_retry = true;
+                    break;
+                }
             }
         }
 
@@ -118,14 +123,17 @@ bool application_is_hidden(struct application *application)
 CFArrayRef application_window_list(struct application *application)
 {
     CFTypeRef window_list_ref = NULL;
-    AXUIElementCopyAttributeValue(application->ref, kAXWindowsAttribute, &window_list_ref);
+    AXError error = AXUIElementCopyAttributeValue(application->ref, kAXWindowsAttribute, &window_list_ref);
+    application->ax_retry = error == kAXErrorCannotComplete;
+    if (application->ax_retry) return NULL;
 
     if (!window_list_ref || CFArrayGetCount(window_list_ref) == 0) {
         CFTypeRef window_ref = NULL;
-        AXUIElementCopyAttributeValue(application->ref, kAXMainWindowAttribute, &window_ref);
-        if (!window_ref) {
-            AXUIElementCopyAttributeValue(application->ref, kAXFocusedWindowAttribute, &window_ref);
+        error = AXUIElementCopyAttributeValue(application->ref, kAXMainWindowAttribute, &window_ref);
+        if (!window_ref && error != kAXErrorCannotComplete) {
+            error = AXUIElementCopyAttributeValue(application->ref, kAXFocusedWindowAttribute, &window_ref);
         }
+        application->ax_retry = error == kAXErrorCannotComplete;
 
         if (window_ref) {
             if (window_list_ref) CFRelease(window_list_ref);

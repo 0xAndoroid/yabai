@@ -1664,11 +1664,16 @@ struct window **window_manager_add_application_windows(struct space_manager *sm,
     for (int i = 0; i < window_count; ++i) {
         AXUIElementRef window_ref = CFArrayGetValueAtIndex(window_list, i);
 
-        uint32_t window_id = ax_window_id(window_ref);
+        uint32_t window_id = 0;
+        if (_AXUIElementGetWindow(window_ref, &window_id) == kAXErrorCannotComplete) {
+            application->ax_retry = true;
+            break;
+        }
         if (!window_id || window_manager_find_window(wm, window_id)) continue;
 
         struct window *window = window_manager_create_and_add_window(sm, wm, application, CFRetain(window_ref), window_id, true);
         if (window) list[(*count)++] = window;
+        if (application->ax_retry) break;
     }
 
     int rule_len = buf_len(wm->rules);
@@ -1727,7 +1732,11 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
     int empty_count = 0;
     for (int i = 0; i < window_count; ++i) {
         AXUIElementRef window_ref = CFArrayGetValueAtIndex(window_list_ref, i);
-        uint32_t window_id = ax_window_id(window_ref);
+        uint32_t window_id = 0;
+        if (_AXUIElementGetWindow(window_ref, &window_id) == kAXErrorCannotComplete) {
+            application->ax_retry = true;
+            break;
+        }
 
         //
         // @cleanup
@@ -1747,10 +1756,13 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
         if (!window_manager_find_window(wm, window_id)) {
             struct window *window = window_manager_create_and_add_window(sm, wm, application, CFRetain(window_ref), window_id, false);
             if (window) window_manager_manage_existing_window(sm, wm, window);
+            if (application->ax_retry) break;
         }
     }
 
-    if (global_window_count != window_count-empty_count) {
+    if (application->ax_retry) {
+        application_retry_windows(application, 0);
+    } else if (global_window_count != window_count-empty_count) {
         if (refresh_index == -1) {
             bool missing_window = false;
             uint32_t *app_window_list = NULL;
@@ -1792,7 +1804,11 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                     AXUIElementRef element_ref = _AXUIElementCreateWithRemoteToken(data_ref);
 
                     const void *role = NULL;
-                    AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
+                    if (AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role) == kAXErrorCannotComplete) {
+                        CFRelease(element_ref);
+                        application_retry_windows(application, 0);
+                        break;
+                    }
 
                     if (role) {
                         if (CFEqual(role, kAXWindowRole)) {
@@ -2775,7 +2791,10 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
 {
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_manager_find_window(wm, window_list[i]);
-        if (!window) continue;
+        if (!window) {
+            if (space_is_visible(view->sid)) retry_missing_window(window_list[i]);
+            continue;
+        }
 
         if (window_check_flag(window, WINDOW_FULLSCREEN)) {
             window_update_frame(window, view->sid);
@@ -2948,6 +2967,10 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
                 window_manager_add_application(wm, application);
                 window_manager_add_existing_application_windows(sm, wm, application, -1);
             } else {
+                if (application->ax_retry) {
+                    process->started_before_yabai = true;
+                    application_retry_launch(process, 0);
+                }
                 application_unobserve(application);
                 application_destroy(application);
             }

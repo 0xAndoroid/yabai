@@ -11,6 +11,8 @@ struct process
     char *name;
     void *ns_application;
     int policy;
+    bool started_before_yabai;
+    enum { LAUNCH_IDLE, LAUNCH_PENDING, LAUNCH_TIMED_OUT } launch_retry;
     bool volatile terminated;
 };
 

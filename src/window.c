@@ -12,6 +12,10 @@ bool window_observe(struct window *window)
             window->notification |= 1 << i;
         } else {
             debug("%s: %s failed with error %s\n", __FUNCTION__, ax_window_notification_str[i], ax_error_str[-result]);
+            if (result == kAXErrorCannotComplete) {
+                window->application->ax_retry = true;
+                break;
+            }
         }
     }
 

@@ -82,6 +82,44 @@ static uint64_t window_origin_space(struct window *window)
     return space_manager_cursor_space();
 }
 
+static bool application_retry(ProcessSerialNumber psn, pid_t pid, enum event_type type, int attempt)
+{
+    if (attempt >= 6) return false;
+
+    // Resolve on the process table's run loop. A delayed block must not hold
+    // a process pointer past termination or follow a recycled PID.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (250LL << attempt) * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        ProcessSerialNumber key = psn;
+        struct process *process = process_manager_find_process(&g_process_manager, &key);
+        if (process && process->pid == pid) event_loop_post(&g_event_loop, type, process, attempt + 1);
+    });
+    return true;
+}
+
+static void application_retry_launch(struct process *process, int attempt)
+{
+    process->launch_retry = application_retry(process->psn, process->pid, APPLICATION_LAUNCHED, attempt)
+                          ? LAUNCH_PENDING : LAUNCH_TIMED_OUT;
+}
+
+static void application_retry_windows(struct application *application, int attempt)
+{
+    if (application && !application->refresh_pending) {
+        application->refresh_pending = application_retry(application->psn, application->pid, APPLICATION_REFRESH, attempt);
+    }
+}
+
+static void retry_missing_window(uint32_t wid)
+{
+    int cid;
+    pid_t pid;
+    if (wid && !SLSGetWindowOwner(g_connection, wid, &cid) && !SLSConnectionGetPID(cid, &pid)) {
+        application_retry_windows(window_manager_find_application(&g_window_manager, pid), 0);
+    }
+}
+
+static void application_add_windows(struct application *application, int attempt);
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 static EVENT_HANDLER(APPLICATION_LAUNCHED)
@@ -94,6 +132,9 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         return;
     }
 
+    if (!param1 && process->launch_retry == LAUNCH_PENDING) return;
+    process->launch_retry = LAUNCH_IDLE;
+
     if (!__atomic_load_n(&process->ns_application, __ATOMIC_RELAXED)) {
         debug("%s: %s (%d) missing ns_application. fetching..\n", __FUNCTION__, process->name, process->pid);
         __atomic_store_n(&process->ns_application, workspace_application_create_running_ns_application(process), __ATOMIC_RELEASE);
@@ -101,12 +142,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         if (!__atomic_load_n(&process->ns_application, __ATOMIC_RELAXED)) {
             debug("%s: %s (%d) unable to fetch ns_application..\n", __FUNCTION__, process->name, process->pid);
 
-            __block ProcessSerialNumber psn = process->psn;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                struct process *_process = process_manager_find_process(&g_process_manager, &psn);
-                if (_process) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, _process, 0);
-            });
-
+            application_retry_launch(process, param1);
             return;
         }
     }
@@ -164,14 +200,7 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         application_destroy(application);
         debug("%s: could not observe notifications for %s (%d) (%d)\n", __FUNCTION__, process->name, process->pid, ax_retry);
 
-        if (ax_retry) {
-            __block ProcessSerialNumber psn = process->psn;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                struct process *_process = process_manager_find_process(&g_process_manager, &psn);
-                if (_process) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, _process, 0);
-            });
-        }
-
+        if (ax_retry) application_retry_launch(process, param1);
         return;
     }
 
@@ -182,10 +211,27 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
     window_manager_add_application(&g_window_manager, application);
-    event_signal_push(SIGNAL_APPLICATION_LAUNCHED, application);
+    if (!process->started_before_yabai) event_signal_push(SIGNAL_APPLICATION_LAUNCHED, application);
+    application_add_windows(application, 0);
+}
 
+static EVENT_HANDLER(APPLICATION_REFRESH)
+{
+    struct process *process = context;
+    if (__atomic_load_n(&process->terminated, __ATOMIC_ACQUIRE)) return;
+    struct application *application = window_manager_find_application(&g_window_manager, process->pid);
+    if (!application || !psn_equals(&application->psn, &process->psn)) return;
+
+    application->refresh_pending = false;
+    application_add_windows(application, param1);
+}
+
+static void application_add_windows(struct application *application, int attempt)
+{
     int window_count;
     struct window **window_list = window_manager_add_application_windows(&g_space_manager, &g_window_manager, application, &window_count);
+    if (application->ax_retry) application_retry_windows(application, attempt);
+    if (!window_count) return;
     uint32_t prev_window_id = g_window_manager.focused_window_id;
 
     int view_count = 0;
@@ -350,6 +396,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
     }
 
 out:
+    window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
     process_destroy(process);
 }
 
@@ -362,6 +409,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
 
     if (!application) {
         window_manager_add_lost_front_switched_event(&g_window_manager, process->pid);
+        if (process->launch_retry == LAUNCH_TIMED_OUT) application_retry_launch(process, 0);
         return;
     }
 
@@ -434,6 +482,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
         }
 
         window_manager_add_lost_focused_event(&g_window_manager, application_focused_window_id);
+        application_retry_windows(application, 0);
         return;
     }
 
@@ -569,8 +618,15 @@ static EVENT_HANDLER(APPLICATION_HIDDEN)
 
 static EVENT_HANDLER(WINDOW_CREATED)
 {
-    uint32_t window_id = ax_window_id(context);
-    if (!window_id) { CFRelease(context); return; }
+    uint32_t window_id = 0;
+    AXError error = _AXUIElementGetWindow(context, &window_id);
+    if (!window_id) {
+        if (error == kAXErrorCannotComplete) {
+            application_retry_windows(window_manager_find_application(&g_window_manager, ax_window_pid(context)), 0);
+        }
+        CFRelease(context);
+        return;
+    }
 
     struct window *existing_window = window_manager_find_window(&g_window_manager, window_id);
     if (existing_window) { CFRelease(context); return; }
@@ -582,7 +638,10 @@ static EVENT_HANDLER(WINDOW_CREATED)
     if (!application) { CFRelease(context); return; }
 
     struct window *window = window_manager_create_and_add_window(&g_space_manager, &g_window_manager, application, context, window_id, true);
-    if (!window) return;
+    if (!window) {
+        application_retry_windows(application, 0);
+        return;
+    }
 
     int rule_len = buf_len(g_window_manager.rules);
     for (int i = 0; i < rule_len; ++i) {
@@ -661,6 +720,7 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
 
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) {
+        retry_missing_window(window_id);
         window_manager_add_lost_focused_event(&g_window_manager, window_id);
         return;
     }
