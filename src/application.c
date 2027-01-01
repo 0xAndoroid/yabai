@@ -21,9 +21,10 @@ static OBSERVER_CALLBACK(application_notification_handler)
     } else if (CFEqual(notification, kAXMenuClosedNotification)) {
         event_loop_post(&g_event_loop, MENU_CLOSED, context, 0);
     } else if (CFEqual(notification, kAXWindowMiniaturizedNotification)) {
-        event_loop_post(&g_event_loop, WINDOW_MINIMIZED, context, 0);
+        // Another path can free the window before this runs; resolve it by ID.
+        event_loop_post(&g_event_loop, WINDOW_MINIMIZED, (void *) CFRetain(element), WINDOW_EVENT_AX_ELEMENT);
     } else if (CFEqual(notification, kAXWindowDeminiaturizedNotification)) {
-        event_loop_post(&g_event_loop, WINDOW_DEMINIMIZED, context, 0);
+        event_loop_post(&g_event_loop, WINDOW_DEMINIMIZED, (void *) CFRetain(element), WINDOW_EVENT_AX_ELEMENT);
     } else if (CFEqual(notification, kAXUIElementDestroyedNotification)) {
         struct window *window = context;
 

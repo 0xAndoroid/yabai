@@ -956,7 +956,9 @@ static EVENT_HANDLER(WINDOW_RESIZED)
 
 static EVENT_HANDLER(WINDOW_MINIMIZED)
 {
-    struct window *window = context;
+    uint32_t window_id = window_event_id(context, param1);
+    struct window *window = window_manager_find_window(&g_window_manager, window_id);
+    if (!window) { LOG_IGNORED(window_id, "unknown window"); return; }
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
         LOG_IGNORED(window->id, "invalid window");
@@ -992,7 +994,9 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
 
 static EVENT_HANDLER(WINDOW_DEMINIMIZED)
 {
-    struct window *window = context;
+    uint32_t window_id = window_event_id(context, param1);
+    struct window *window = window_manager_find_window(&g_window_manager, window_id);
+    if (!window) { LOG_IGNORED(window_id, "unknown window"); return; }
 
     if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
         LOG_IGNORED(window->id, "invalid window");
@@ -1069,7 +1073,8 @@ static EVENT_HANDLER(SLS_WINDOW_DESTROYED)
     struct window *window = window_manager_find_window(&g_window_manager, wid);
     if (!window) { LOG_IGNORED(wid, "unknown window"); return; }
 
-    if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, &window->id)) {
+    // Claim the close as termination does; a queued AX destroy owns it otherwise.
+    if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, NULL)) {
         LOG_IGNORED(wid, "invalid window");
         debug("%s: %d has been marked invalid by the system, ignoring event..\n", __FUNCTION__, wid);
         return;
