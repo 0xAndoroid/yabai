@@ -88,7 +88,7 @@ static bool application_retry(ProcessSerialNumber psn, pid_t pid, enum event_typ
 {
     const char *kind = type == APPLICATION_LAUNCHED ? "launch_retry" : "windows_retry";
     if (attempt >= 6) {
-        LOG_EVENT(kind, .pid = pid, .result = "gave_up", LOG_VALUE("attempt", attempt));
+        LOG_EVENT(kind, .pid = pid, .result = "timeout", LOG_VALUE("attempt", attempt));
         return false;
     }
     LOG_EVENT(kind, .pid = pid, .result = "scheduled", LOG_VALUE("attempt", attempt + 1));
@@ -1577,6 +1577,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
         if (!cgrect_contains_point(bounds, point)) goto out;
 
         uint32_t wid = display_manager_focus_display_with_window_at_point(point);
+        LOG_EVENT("hover_display", .did = cursor_did, .wid = wid, .result = wid ? "window" : "activate_display");
         if (!wid) display_manager_set_active_display_id(cursor_did);
         if (g_mouse_state.ffm_window_id && g_mouse_state.ffm_window_id != wid) LOG_EVENT("hover_replaced", .wid = wid, .other_wid = g_mouse_state.ffm_window_id, .did = cursor_did);
         g_mouse_state.ffm_window_id = wid;

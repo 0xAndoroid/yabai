@@ -492,7 +492,11 @@ bool display_manager_focus_desktop(uint32_t did, uint64_t sid, bool warp)
 {
     // Activating Finder alone can raise its last document on another display.
     uint32_t desktop = display_manager_desktop_window(did);
-    if (!desktop || !sid || display_space_id(did) != sid) return false;
+    if (!desktop || !sid || display_space_id(did) != sid) {
+        LOG_EVENT("focus_skipped", .did = did, .sid = sid, .reason = desktop ? "desktop changed" : "no Finder desktop");
+        return false;
+    }
+    LOG_EVENT("focus_request", .wid = desktop, .did = did, .sid = sid, .reason = "finder_desktop", .result = "no_raise");
     if (warp) CGWarpMouseCursorPosition(display_center(did));
     display_manager_set_active_display_id(did);
     window_manager_focus_window_without_raise(&g_process_manager.finder_psn, desktop);
@@ -502,7 +506,7 @@ bool display_manager_focus_desktop(uint32_t did, uint64_t sid, bool warp)
 bool display_manager_focus_display(uint32_t did, uint64_t sid)
 {
     struct window *window = window_manager_find_window_on_space_by_rank_filtering_window(&g_window_manager, sid, 1, 0);
-    LOG_EVENT("display_focus", .did = did, .sid = sid, .wid = window ? window->id : 0, .reason = window ? "display_rank" : "no_tracked_window", .result = window ? "raise" : "warp_without_click");
+    LOG_EVENT("display_focus", .did = did, .sid = sid, .wid = window ? window->id : 0, .reason = window ? "display_rank" : "no_tracked_window", .result = window ? "raise" : "finder_desktop");
     if (window) {
         LOG_EVENT("focus_request", .wid = window->id, .reason = "display_rank", .result = "raise");
         window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
@@ -511,7 +515,10 @@ bool display_manager_focus_display(uint32_t did, uint64_t sid)
         return true;
     }
 
-    return display_manager_focus_desktop(did, sid, true) && workspace_wait_for_display(did, sid);
+    if (!display_manager_focus_desktop(did, sid, true)) return false;
+    bool arrived = workspace_wait_for_display(did, sid);
+    LOG_EVENT("display_wait", .did = did, .sid = sid, .result = arrived ? "arrived" : "not_confirmed");
+    return arrived;
 }
 
 enum space_op_error display_manager_focus_space(uint32_t did, uint64_t sid)

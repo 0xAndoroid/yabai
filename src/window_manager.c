@@ -2277,9 +2277,15 @@ static bool window_manager_move_floating_window_to_display(struct window *window
 
     CGRect bounds = display_bounds_constrained(dst, false);
     CGRect target = window_manager_floating_frame(frame, display_bounds_constrained(src, false), bounds);
-    if (CGRectIsEmpty(target) || !CGRectContainsRect(bounds, target) || window_manager_space_for_frame(target) != dst_sid) return false;
+    if (CGRectIsEmpty(target) || !CGRectContainsRect(bounds, target) || window_manager_space_for_frame(target) != dst_sid) {
+        LOG_WINDOW("float_display", window, .sid = dst_sid, .did = dst, .reason = "frame outside destination", .result = "refused", LOG_FRAME(target));
+        return false;
+    }
     bool resize = !CGSizeEqualToSize(frame.size, target.size);
-    if (resize && !window_refresh_resizability(window)) return false;
+    if (resize && !window_refresh_resizability(window)) {
+        LOG_WINDOW("float_display", window, .sid = dst_sid, .did = dst, .reason = "cannot resize to fit", .result = "refused", LOG_FRAME(target));
+        return false;
+    }
 
     window_manager_cancel_resize(window->id);
     CGRect actual;
@@ -2326,7 +2332,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         }
     }
 
-    LOG_WINDOW("send_window", window, .from_sid = src_sid, .sid = dst_sid, .reason = by_rule ? "rule" : move_float ? "float_display" : "command", LOG_VALUE("follow", mode == WINDOW_SEND_AND_FOLLOW || mode == WINDOW_SEND_BY_RULE_AND_FOLLOW));
+    LOG_WINDOW("send_window", window, .from_sid = src_sid, .sid = dst_sid, .reason = by_rule ? "rule" : move_float ? "float_display" : "command", LOG_VALUE(mode == WINDOW_SEND_TO_DISPLAY_KEEP_FOCUS ? "keep_focus" : "follow", mode == WINDOW_SEND_AND_FOLLOW || mode == WINDOW_SEND_BY_RULE_AND_FOLLOW || mode == WINDOW_SEND_TO_DISPLAY_KEEP_FOCUS));
     if (src_sid == dst_sid) {
         // A sticky window can list the target first without being placed there.
         if (carry && by_rule && (!dst_sid || !window_is_only_on_space(window->id, dst_sid))) return SPACE_OP_ERROR_INVALID_SRC;
@@ -2342,7 +2348,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
                           !application_focused_window(window->application));
         bool moved;
         result = space_manager_carry_window_to_space(window, src_sid, dst_sid, mode, &moved);
-        LOG_WINDOW("carry_result", window, .from_sid = src_sid, .sid = dst_sid, .result = moved ? "moved" : "not_moved", LOG_VALUE("error", result));
+        LOG_WINDOW("carry_result", window, .from_sid = src_sid, .sid = dst_sid, .result = moved ? "accepted" : "not_moved", LOG_VALUE("error", result));
         if (!moved) return result;
 
         handoff = mode == WINDOW_SEND_BY_RULE && space_manager_active_space() == src_sid &&
@@ -2625,7 +2631,7 @@ static void window_manager_toggle_window_zoom(struct window_manager *wm, struct 
     bool same_zoom = node != view->root && node->zoom == target && node->zoom_parent == !fullscreen;
     node->zoom = same_zoom ? NULL : target;
     node->zoom_parent = node->zoom && !fullscreen;
-    LOG_WINDOW(kind, window, .sid = view->sid, .other_wid = wm->focused_window_id, .result = node->zoom ? "on" : "off", LOG_VALUE("stack_front", node->window_order[0]));
+    LOG_WINDOW(kind, window, .sid = view->sid, .other_wid = wm->focused_window_id, .reason = node == view->root ? "lone_tile" : NULL, .result = node->zoom ? "on" : "off", LOG_VALUE("stack_front", node->window_order[0]));
     view_update_layer(view, false);
     if (!space_is_visible(view->sid)) {
         LOG_WINDOW("zoom_deferred", window, .sid = view->sid, .reason = "space hidden");
