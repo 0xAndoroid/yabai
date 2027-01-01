@@ -1346,10 +1346,7 @@ static EVENT_HANDLER(MOUSE_MOVED)
                     CFTypeRef role = window_role(child);
                     if (!role) continue;
 
-                    bool valid = CFEqual(role, kAXSheetRole) || CFEqual(role, kAXDrawerRole);
-                    CFRelease(role);
-
-                    if (valid) {
+                    if (CFEqual(role, kAXSheetRole) || CFEqual(role, kAXDrawerRole)) {
                         window = child;
                         break;
                     }
