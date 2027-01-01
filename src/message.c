@@ -2206,20 +2206,24 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             }
         } else if (token_equals(command, COMMAND_WINDOW_DISPLAY)) {
             struct selector selector = parse_display_selector(rsp, &message, display_manager_active_display_id(), SELECTOR_REQUIRED);
+            char *next = message;
+            struct token command_after = get_token(&next);
+            bool follow = token_equals(command_after, COMMAND_WINDOW_FOCUS) && !*next;
+            bool keep_focus = follow || token_equals(command_after, COMMAND_WINDOW_DISPLAY);
+            enum window_send_mode mode = keep_focus ? WINDOW_SEND_TO_DISPLAY_KEEP_FOCUS : WINDOW_SEND_TO_DISPLAY;
             if (selector.did_parse && selector.did) {
                 uint64_t sid = display_space_id(selector.did);
                 if (!sid) {
                     daemon_fail(rsp, "could not locate the active space on the selected display!\n");
                 } else if (space_is_fullscreen(sid)) {
                     daemon_fail(rsp, "can not move window to a macOS fullscreen space!\n");
-                } else if (window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, sid, WINDOW_SEND_TO_DISPLAY) == SPACE_OP_ERROR_SUCCESS) {
+                } else if (window_manager_send_window_to_space(&g_space_manager, &g_window_manager, acting_window, sid, mode) == SPACE_OP_ERROR_SUCCESS) {
                     continue;
                 } else {
                     daemon_fail(rsp, "could not move window %u to the selected display.\n", acting_window->id);
                 }
             }
-            char *next = message;
-            if (token_equals(get_token(&next), COMMAND_WINDOW_FOCUS) && !*next) return;
+            if (follow) return;
         } else if (token_equals(command, COMMAND_WINDOW_SPACE)) {
             struct selector selector = parse_space_selector(rsp, &message, space_manager_active_space(), SELECTOR_REQUIRED);
             char *next = message;

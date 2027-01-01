@@ -2241,11 +2241,13 @@ bool window_manager_close_window(struct window *window)
     return true;
 }
 
-static CGPoint window_manager_floating_origin(CGRect frame, CGRect src, CGRect dst)
+static CGRect window_manager_floating_frame(CGRect frame, CGRect src, CGRect dst)
 {
-    float dx = clampf_range(frame.origin.x - src.origin.x, 0, max(0, dst.size.width  - frame.size.width));
-    float dy = clampf_range(frame.origin.y - src.origin.y, 0, max(0, dst.size.height - frame.size.height));
-    return CGPointMake(dst.origin.x + dx, dst.origin.y + dy);
+    frame.size.width  = min(frame.size.width,  dst.size.width);
+    frame.size.height = min(frame.size.height, dst.size.height);
+    frame.origin.x = dst.origin.x + clampf_range(frame.origin.x - src.origin.x, 0, dst.size.width  - frame.size.width);
+    frame.origin.y = dst.origin.y + clampf_range(frame.origin.y - src.origin.y, 0, dst.size.height - frame.size.height);
+    return frame;
 }
 
 static uint64_t window_manager_space_for_frame(CGRect frame)
@@ -2259,11 +2261,6 @@ static uint64_t window_manager_space_for_frame(CGRect frame)
 
 static bool window_manager_move_floating_window_to_display(struct window *window, CGRect frame, uint64_t src_sid, uint64_t dst_sid)
 {
-    if (scripting_addition_move_window_to_space(dst_sid, window->id)) {
-        LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .reason = "scripting_addition", .result = "accepted");
-        return true;
-    }
-
     // On macOS 27.3 the bridge rejects moves, and a float has no tile flush to reposition it.
     uint32_t src = space_display_id(src_sid);
     uint32_t dst = space_display_id(dst_sid);
@@ -2278,21 +2275,35 @@ static bool window_manager_move_floating_window_to_display(struct window *window
         return false;
     }
 
-    CGPoint origin = window_manager_floating_origin(frame, display_bounds_constrained(src, false), display_bounds_constrained(dst, false));
-    window_manager_cancel_resize(window->id);
-    AX_ENHANCED_UI_WORKAROUND(window->application->ref, { window_manager_move_window(window, origin.x, origin.y); });
+    CGRect bounds = display_bounds_constrained(dst, false);
+    CGRect target = window_manager_floating_frame(frame, display_bounds_constrained(src, false), bounds);
+    if (CGRectIsEmpty(target) || !CGRectContainsRect(bounds, target) || window_manager_space_for_frame(target) != dst_sid) return false;
+    bool resize = !CGSizeEqualToSize(frame.size, target.size);
+    if (resize && !window_refresh_resizability(window)) return false;
 
-    CFTypeRef position;
-    if (AXUIElementCopyAttributeValue(window->ref, kAXPositionAttribute, &position) != kAXErrorSuccess) {
-        LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "AX position unavailable", .result = "unverified");
-        return false;
+    window_manager_cancel_resize(window->id);
+    CGRect actual;
+    if (resize) {
+        // An app's minimum size can exceed the work area even when AXSize is settable.
+        AX_ENHANCED_UI_WORKAROUND(window->application->ref, { window_manager_resize_window(window, target.size.width, target.size.height); });
+        if (!window_ax_read_frame(window, &actual)) goto restore;
+        target.size = actual.size;
+        if (CGRectIsEmpty(target) || !CGRectContainsRect(bounds, target)) goto restore;
     }
-    bool read = AXValueGetValue(position, kAXValueTypeCGPoint, &frame.origin);
-    CFRelease(position);
-    uint64_t actual = read ? window_manager_space_for_frame(frame) : 0;
-    bool moved = read && actual == dst_sid;
-    LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "AX position", .result = moved ? "moved" : read ? "wrong_destination" : "unverified", LOG_VALUE("actual_space", actual));
-    return moved;
+
+    if (!scripting_addition_move_window_to_space(dst_sid, window->id)) {
+        AX_ENHANCED_UI_WORKAROUND(window->application->ref, { window_manager_move_window(window, target.origin.x, target.origin.y); });
+    }
+    if (window_ax_read_frame(window, &actual) && !CGRectIsEmpty(actual) &&
+        CGRectContainsRect(bounds, actual) && window_manager_space_for_frame(actual) == dst_sid) {
+        LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "AX frame", .result = "moved", LOG_FRAME(actual));
+        return true;
+    }
+
+restore:
+    LOG_WINDOW("float_display", window, .from_sid = src_sid, .sid = dst_sid, .did = dst, .reason = "frame verification failed", .result = "restore_requested", LOG_FRAME(frame));
+    window_manager_set_window_frame(window, frame.origin.x, frame.origin.y, frame.size.width, frame.size.height);
+    return false;
 }
 
 enum space_op_error window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, enum window_send_mode mode)
@@ -2306,12 +2317,12 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
     CGRect frame;
     if (@available(macOS 27.3, *)) {
         carry = by_rule || mode == WINDOW_SEND_AND_FOLLOW;
-        move_float = mode == WINDOW_SEND_TO_DISPLAY &&
-                     (!window_manager_should_manage_window(window) || space_manager_find_view(sm, dst_sid)->layout == VIEW_FLOAT);
-        if (move_float) {
-            // Space membership can lag AX position even into the next display command.
-            frame = window_ax_frame(window);
+        if (mode == WINDOW_SEND_TO_DISPLAY || mode == WINDOW_SEND_TO_DISPLAY_KEEP_FOCUS) {
+            // Membership can lag AX position even on a reverse move back into a tiled layout.
+            if (!window_ax_read_frame(window, &frame) || CGRectIsEmpty(frame)) return SPACE_OP_ERROR_WINDOW_MOVE;
             if (space_is_visible(src_sid)) src_sid = window_manager_space_for_frame(frame);
+            if (!src_sid) return SPACE_OP_ERROR_INVALID_SRC;
+            move_float = !window_manager_should_manage_window(window) || space_manager_find_view(sm, dst_sid)->layout == VIEW_FLOAT;
         }
     }
 
@@ -2341,7 +2352,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
                         (mode == WINDOW_SEND_BY_RULE_AND_FOLLOW || (mode == WINDOW_SEND_BY_RULE && was_front));
     } else {
         if (move_float && !window_manager_move_floating_window_to_display(window, frame, src_sid, dst_sid)) return SPACE_OP_ERROR_WINDOW_MOVE;
-        handoff = space_is_visible(src_sid) && (by_rule || wm->focused_window_id == window->id);
+        handoff = mode != WINDOW_SEND_TO_DISPLAY_KEEP_FOCUS && space_is_visible(src_sid) && (by_rule || wm->focused_window_id == window->id);
     }
 
     if (handoff) {

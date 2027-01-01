@@ -767,25 +767,24 @@ CGPoint window_ax_origin(struct window *window)
     return origin;
 }
 
+bool window_ax_read_frame(struct window *window, CGRect *frame)
+{
+    CFTypeRef position_ref = NULL;
+    CFTypeRef size_ref = NULL;
+    AXError position = AXUIElementCopyAttributeValue(window->ref, kAXPositionAttribute, &position_ref);
+    AXError size = AXUIElementCopyAttributeValue(window->ref, kAXSizeAttribute, &size_ref);
+
+    bool positioned = position == kAXErrorSuccess && position_ref && AXValueGetValue(position_ref, kAXValueTypeCGPoint, &frame->origin);
+    bool sized = size == kAXErrorSuccess && size_ref && AXValueGetValue(size_ref, kAXValueTypeCGSize, &frame->size);
+    if (position_ref) CFRelease(position_ref);
+    if (size_ref) CFRelease(size_ref);
+    return positioned && sized;
+}
+
 CGRect window_ax_frame(struct window *window)
 {
     CGRect frame = window->frame;
-    CFTypeRef position_ref = NULL;
-    CFTypeRef size_ref = NULL;
-
-    AXUIElementCopyAttributeValue(window->ref, kAXPositionAttribute, &position_ref);
-    AXUIElementCopyAttributeValue(window->ref, kAXSizeAttribute, &size_ref);
-
-    if (position_ref) {
-        AXValueGetValue(position_ref, kAXValueTypeCGPoint, &frame.origin);
-        CFRelease(position_ref);
-    }
-
-    if (size_ref) {
-        AXValueGetValue(size_ref, kAXValueTypeCGSize, &frame.size);
-        CFRelease(size_ref);
-    }
-
+    window_ax_read_frame(window, &frame);
     return frame;
 }
 
@@ -811,15 +810,16 @@ bool window_can_move(struct window *window)
     return window_check_flag(window, WINDOW_MOVABLE);
 }
 
-void window_refresh_resizability(struct window *window)
+bool window_refresh_resizability(struct window *window)
 {
     Boolean settable;
-    if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &settable) != kAXErrorSuccess) return;
+    if (AXUIElementIsAttributeSettable(window->ref, kAXSizeAttribute, &settable) != kAXErrorSuccess) return false;
     if (settable) {
         window_set_flag(window, WINDOW_RESIZABLE);
     } else {
         window_clear_flag(window, WINDOW_RESIZABLE);
     }
+    return settable;
 }
 
 //
