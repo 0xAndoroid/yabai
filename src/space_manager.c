@@ -1212,8 +1212,6 @@ static bool space_manager_swipe_space(uint32_t did, uint64_t sid)
     return true;
 }
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
 {
     // A filtered swipe never posts SPACE_CHANGED, and not every caller waits for arrival.
@@ -1231,17 +1229,9 @@ bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
         return false;
     }
 
-    if (focus_display) {
-        display_manager_set_active_display_id(new_did);
-        if (space_manager_active_space() != new_sid) {
-            CGPostMouseEvent(point, false, 1, true);
-            CGPostMouseEvent(point, false, 1, false);
-        }
-    }
-
+    if (focus_display) display_manager_set_active_display_id(new_did);
     return true;
 }
-#pragma clang diagnostic pop
 
 enum space_op_error space_manager_focus_space(uint64_t sid)
 {
@@ -1269,6 +1259,7 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
         bool arrived = workspace_wait_for_space(new_did, sid);
         __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
         if (!arrived) return SPACE_OP_ERROR_FOCUS_TIMEOUT;
+        if (focus_display && space_manager_active_space() != sid) display_manager_focus_display(new_did, sid);
     }
 
     return SPACE_OP_ERROR_SUCCESS;
