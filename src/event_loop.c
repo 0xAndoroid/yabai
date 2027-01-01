@@ -131,6 +131,7 @@ static void retry_missing_window(uint32_t wid, bool app_answered)
 }
 
 static void application_add_windows(struct application *application, int attempt);
+static void EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(void *context, int param1);
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -223,16 +224,20 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
         return;
     }
 
-    if (window_manager_find_lost_front_switched_event(&g_window_manager, process->pid)) {
-        event_loop_post(&g_event_loop, APPLICATION_FRONT_SWITCHED, process, 0);
-        window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
-    }
+    bool lost_front_switch = window_manager_find_lost_front_switched_event(&g_window_manager, process->pid);
+    window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
     window_manager_add_application(&g_window_manager, application);
     LOG_APP("app_launched", application, .result = "observed", LOG_VALUE("attempt", param1));
     if (!process->started_before_yabai) event_signal_push(SIGNAL_APPLICATION_LAUNCHED, application);
     application_add_windows(application, 0);
+
+    // Termination may already be queued and would free the process before a
+    // requeued switch ran. It cannot run during this handler, so apply it now.
+    if (lost_front_switch && !__atomic_load_n(&process->terminated, __ATOMIC_ACQUIRE)) {
+        EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(process, 0);
+    }
 }
 
 static EVENT_HANDLER(APPLICATION_REFRESH)
