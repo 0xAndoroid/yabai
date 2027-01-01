@@ -511,9 +511,10 @@ static EVENT_HANDLER(APPLICATION_VISIBLE)
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_list[i];
 
-        if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-            struct view *view = space_manager_find_view(&g_space_manager, window_space(window->id));
-            if (view->layout == VIEW_FLOAT) continue;
+        if (window_manager_find_managed_window(&g_window_manager, window)) continue;
+        struct view *view = window_manager_should_manage_window(window)
+                          ? space_manager_find_view(&g_space_manager, window_space(window->id)) : NULL;
+        if (view && view->layout != VIEW_FLOAT) {
 
             //
             // @cleanup
@@ -532,6 +533,9 @@ static EVENT_HANDLER(APPLICATION_VISIBLE)
             view_list[view_count++] = view;
 
             prev_window_id = window->id;
+        } else if (window->is_eligible && !window_check_flag(window, WINDOW_MINIMIZE) && !window_check_flag(window, WINDOW_FULLSCREEN)) {
+            // AX may not repeat geometry notifications discarded while hidden.
+            window->frame = window_ax_frame(window);
         }
     }
 
