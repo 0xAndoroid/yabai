@@ -653,7 +653,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     if (flags & WINDOW_PROPERTY_HAS_PARENT_ZOOM) {
         if (did_output) fprintf(rsp, ",\n");
 
-        bool zoom_parent = node && node->zoom && node->zoom == node->parent;
+        bool zoom_parent = node && node->zoom && node->zoom_parent;
         fprintf(rsp, "\t\"has-parent-zoom\":%s", json_bool(zoom_parent));
         did_output = true;
     }
@@ -661,7 +661,7 @@ void window_serialize(FILE *rsp, struct window *window, uint64_t flags)
     if (flags & WINDOW_PROPERTY_HAS_FULLSCREEN_ZOOM) {
         if (did_output) fprintf(rsp, ",\n");
 
-        bool zoom_fullscreen = node && node->zoom && node->zoom == view->root;
+        bool zoom_fullscreen = node && node->zoom && !node->zoom_parent;
         fprintf(rsp, "\t\"has-fullscreen-zoom\":%s", json_bool(zoom_fullscreen));
         did_output = true;
     }

@@ -2563,7 +2563,9 @@ static void window_manager_toggle_window_zoom(struct window_manager *wm, struct 
     struct window_node *target = fullscreen ? view->root : node->parent;
     if (!target) return;
 
-    node->zoom = node->zoom == target ? NULL : target;
+    bool same_zoom = node->zoom == target && node->zoom_parent == !fullscreen;
+    node->zoom = same_zoom ? NULL : target;
+    node->zoom_parent = node->zoom && !fullscreen;
     view_update_layer(view, false);
     if (!space_is_visible(view->sid)) {
         view_set_flag(view, VIEW_IS_DIRTY);

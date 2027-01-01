@@ -298,6 +298,14 @@ static void view_update_layer(struct view *view, bool release)
     }
 }
 
+static void window_node_inherit_zoom(struct view *view, struct window_node *node, struct window_node *from)
+{
+    // A lone tile only zooms to raise it; don't cover the next tile on insertion.
+    bool persist = g_space_manager.window_zoom_persist && from->zoom && from != view->root;
+    node->zoom = !persist ? NULL : from->zoom_parent ? node->parent : view->root;
+    node->zoom_parent = node->zoom && from->zoom_parent;
+}
+
 static void window_node_split(struct view *view, struct window_node *node, struct window *window)
 {
     struct window_node *left = malloc(sizeof(struct window_node));
@@ -306,20 +314,14 @@ static void window_node_split(struct view *view, struct window_node *node, struc
     struct window_node *right = malloc(sizeof(struct window_node));
     memset(right, 0, sizeof(struct window_node));
 
-    // A lone tile only zooms to raise it; don't cover the next tile on insertion.
-    struct window_node *zoom = !g_space_manager.window_zoom_persist
-                             ? NULL
-                             : !node->zoom || node->zoom == node
-                             ? NULL
-                             : node->zoom == node->parent
-                             ? node
-                             : view->root;
+    left->parent  = node;
+    right->parent = node;
 
     if (window_node_get_child(node) == CHILD_SECOND) {
         memcpy(left->window_list, node->window_list, sizeof(uint32_t) * node->window_count);
         memcpy(left->window_order, node->window_order, sizeof(uint32_t) * node->window_count);
         left->window_count = node->window_count;
-        left->zoom = zoom;
+        window_node_inherit_zoom(view, left, node);
 
         right->window_list[0] = window->id;
         right->window_order[0] = window->id;
@@ -328,15 +330,12 @@ static void window_node_split(struct view *view, struct window_node *node, struc
         memcpy(right->window_list, node->window_list, sizeof(uint32_t) * node->window_count);
         memcpy(right->window_order, node->window_order, sizeof(uint32_t) * node->window_count);
         right->window_count = node->window_count;
-        right->zoom = zoom;
+        window_node_inherit_zoom(view, right, node);
 
         left->window_list[0] = window->id;
         left->window_order[0] = window->id;
         left->window_count = 1;
     }
-
-    left->parent  = node;
-    right->parent = node;
 
     node->window_count = 0;
     node->left  = left;
@@ -699,13 +698,7 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
 
     parent->left      = NULL;
     parent->right     = NULL;
-    parent->zoom      = !g_space_manager.window_zoom_persist
-                      ? NULL
-                      : !child->zoom
-                      ? NULL
-                      : child->zoom == parent
-                      ? parent->parent
-                      : view->root;
+    window_node_inherit_zoom(view, parent, child);
 
     if (child->insert_dir) {
         // The ordering table holds the leaf pointer, not just the feedback window ID.
@@ -719,23 +712,11 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
     if (window_node_is_intermediate(child) && !window_node_is_leaf(child)) {
         parent->left          = child->left;
         parent->left->parent  = parent;
-        parent->left->zoom    = !g_space_manager.window_zoom_persist
-                              ? NULL
-                              : !child->left->zoom
-                              ? NULL
-                              : child->left->zoom == child
-                              ? parent
-                              : view->root;
+        window_node_inherit_zoom(view, parent->left, child->left);
 
         parent->right         = child->right;
         parent->right->parent = parent;
-        parent->right->zoom   = !g_space_manager.window_zoom_persist
-                              ? NULL
-                              : !child->right->zoom
-                              ? NULL
-                              : child->right->zoom == child
-                              ? parent
-                              : view->root;
+        window_node_inherit_zoom(view, parent->right, child->right);
 
         if (!g_space_manager.window_zoom_persist) {
             window_node_clear_zoom(parent);

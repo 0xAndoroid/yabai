@@ -99,6 +99,38 @@ TEST_FUNC(floating_display_origin,
     TEST_CHECK(CGPointEqualToPoint(oversized, dst.origin), true);
 });
 
+TEST_FUNC(zoom_through_collapse_and_split,
+{
+    struct window_node root = {0};
+    struct view view = { .root = &root };
+    view.layout = VIEW_BSP;
+    struct window a = { .id = 1 };
+    struct window b = { .id = 2 };
+    struct window c = { .id = 3 };
+    bool persist = g_space_manager.window_zoom_persist;
+    g_space_manager.window_zoom_persist = true;
+
+    view_add_window_node(&view, &a);
+    view_add_window_node_with_insertion_point(&view, &b, a.id);
+    view_add_window_node_with_insertion_point(&view, &c, a.id);
+    struct window_node *tile = view_find_window_node(&view, a.id);
+    tile->zoom = &root;
+    view_remove_window_node(&view, &c);
+    view_add_window_node_with_insertion_point(&view, &c, a.id);
+    tile = view_find_window_node(&view, a.id);
+    TEST_CHECK(tile->zoom == &root, true);
+
+    tile->zoom = tile->parent;
+    tile->zoom_parent = true;
+    view_remove_window_node(&view, &c);
+    view_add_window_node_with_insertion_point(&view, &c, a.id);
+    tile = view_find_window_node(&view, a.id);
+    TEST_CHECK(tile->zoom == tile->parent, true);
+    view_remove_window_node(&view, &c);
+    view_remove_window_node(&view, &b);
+    g_space_manager.window_zoom_persist = persist;
+});
+
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
     TEST_ENTRY(display_area_is_in_direction)                   \
@@ -106,7 +138,8 @@ TEST_FUNC(floating_display_origin,
     TEST_ENTRY(view_zoom_layer)                                \
     TEST_ENTRY(menu_focus_mode)                                \
     TEST_ENTRY(release_in_app_expose)                          \
-    TEST_ENTRY(floating_display_origin)
+    TEST_ENTRY(floating_display_origin)                        \
+    TEST_ENTRY(zoom_through_collapse_and_split)
 
 static struct {
     char *name;

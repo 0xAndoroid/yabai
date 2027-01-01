@@ -160,6 +160,7 @@ struct window_node
     struct window_node *left;
     struct window_node *right;
     struct window_node *zoom;
+    bool zoom_parent; // When zoomed, parent and root can be the same node.
     uint32_t window_list[NODE_MAX_WINDOW_COUNT];
     uint32_t window_order[NODE_MAX_WINDOW_COUNT];
     int window_count;
