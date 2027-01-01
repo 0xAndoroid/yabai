@@ -1216,11 +1216,6 @@ static bool space_manager_swipe_space(uint32_t did, uint64_t sid)
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 bool space_manager_focus_space_using_gesture(uint32_t new_did, uint64_t new_sid)
 {
-    if (display_space_id(new_did) == new_sid) {
-        display_manager_focus_display(new_did, new_sid);
-        return true;
-    }
-
     // A filtered swipe never posts SPACE_CHANGED, and not every caller waits for arrival.
     uint64_t deadline = __atomic_load_n(&__synthesized_gesture_deadline, __ATOMIC_ACQUIRE);
     uint64_t now = read_os_timer();
@@ -1263,15 +1258,17 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
     bool is_animating = display_manager_display_is_animating(new_did);
     if (is_animating) return SPACE_OP_ERROR_DISPLAY_IS_ANIMATING;
 
-    if (scripting_addition_focus_space(sid)) {
+    if (scripting_addition_focus_space(sid) || display_space_id(new_did) == sid) {
         if (focus_display) {
             display_manager_focus_display(new_did, sid);
         }
     } else if (!space_manager_focus_space_using_gesture(new_did, sid)) {
         return SPACE_OP_ERROR_GESTURE;
-    } else if (workspace_is_macos_goldengate() && ![NSThread isMainThread] && !workspace_wait_for_space(new_did, sid)) {
+    } else if (workspace_is_macos_goldengate() && ![NSThread isMainThread]) {
+        // The next command may already be queued ahead of SPACE_CHANGED.
+        bool arrived = workspace_wait_for_space(new_did, sid);
         __atomic_store_n(&__synthesized_gesture_deadline, 0, __ATOMIC_RELEASE);
-        return SPACE_OP_ERROR_FOCUS_TIMEOUT;
+        if (!arrived) return SPACE_OP_ERROR_FOCUS_TIMEOUT;
     }
 
     return SPACE_OP_ERROR_SUCCESS;
