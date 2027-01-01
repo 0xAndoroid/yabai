@@ -2204,6 +2204,45 @@ bool window_manager_close_window(struct window *window)
     return true;
 }
 
+static CGPoint window_manager_floating_origin(CGRect frame, CGRect src, CGRect dst)
+{
+    float dx = clampf_range(frame.origin.x - src.origin.x, 0, max(0, dst.size.width  - frame.size.width));
+    float dy = clampf_range(frame.origin.y - src.origin.y, 0, max(0, dst.size.height - frame.size.height));
+    return CGPointMake(dst.origin.x + dx, dst.origin.y + dy);
+}
+
+static uint64_t window_manager_space_for_frame(CGRect frame)
+{
+    CFStringRef uuid = SLSCopyBestManagedDisplayForRect(g_connection, frame);
+    if (!uuid) return 0;
+    uint64_t sid = SLSManagedDisplayGetCurrentSpace(g_connection, uuid);
+    CFRelease(uuid);
+    return sid;
+}
+
+static bool window_manager_move_floating_window_to_display(struct window *window, CGRect frame, uint64_t src_sid, uint64_t dst_sid)
+{
+    if (scripting_addition_move_window_to_space(dst_sid, window->id)) return true;
+
+    // On macOS 27.3 the bridge rejects moves, and a float has no tile flush to reposition it.
+    uint32_t src = space_display_id(src_sid);
+    uint32_t dst = space_display_id(dst_sid);
+    if (!src || !dst || src == dst || display_space_id(src) != src_sid || display_space_id(dst) != dst_sid ||
+        !space_is_user(src_sid) || !space_is_user(dst_sid) ||
+        !window->is_root || window_check_flag(window, WINDOW_FULLSCREEN | WINDOW_MINIMIZE | WINDOW_STICKY) ||
+        !window_ax_can_move(window) || window_is_sticky(window->id)) return false;
+
+    CGPoint origin = window_manager_floating_origin(frame, display_bounds_constrained(src, false), display_bounds_constrained(dst, false));
+    window_manager_cancel_resize(window->id);
+    AX_ENHANCED_UI_WORKAROUND(window->application->ref, { window_manager_move_window(window, origin.x, origin.y); });
+
+    CFTypeRef position;
+    if (AXUIElementCopyAttributeValue(window->ref, kAXPositionAttribute, &position) != kAXErrorSuccess) return false;
+    bool read = AXValueGetValue(position, kAXValueTypeCGPoint, &frame.origin);
+    CFRelease(position);
+    return read && window_manager_space_for_frame(frame) == dst_sid;
+}
+
 enum space_op_error window_manager_send_window_to_space(struct space_manager *sm, struct window_manager *wm, struct window *window, uint64_t dst_sid, enum window_send_mode mode)
 {
     TIME_FUNCTION;
@@ -2211,7 +2250,18 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
     uint64_t src_sid = window_space(window->id);
     bool by_rule = mode == WINDOW_SEND_BY_RULE || mode == WINDOW_SEND_BY_RULE_AND_FOLLOW;
     bool carry = false;
-    if (@available(macOS 27.3, *)) carry = mode != WINDOW_SEND;
+    bool move_float = false;
+    CGRect frame;
+    if (@available(macOS 27.3, *)) {
+        carry = by_rule || mode == WINDOW_SEND_AND_FOLLOW;
+        move_float = mode == WINDOW_SEND_TO_DISPLAY &&
+                     (!window_manager_should_manage_window(window) || space_manager_find_view(sm, dst_sid)->layout == VIEW_FLOAT);
+        if (move_float) {
+            // Space membership can lag AX position even into the next display command.
+            frame = window_ax_frame(window);
+            if (space_is_visible(src_sid)) src_sid = window_manager_space_for_frame(frame);
+        }
+    }
 
     if (src_sid == dst_sid) {
         // A sticky window can list the target first without being placed there.
@@ -2236,6 +2286,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         restore_focus = result == SPACE_OP_ERROR_SUCCESS &&
                         (mode == WINDOW_SEND_BY_RULE_AND_FOLLOW || (mode == WINDOW_SEND_BY_RULE && was_front));
     } else {
+        if (move_float && !window_manager_move_floating_window_to_display(window, frame, src_sid, dst_sid)) return SPACE_OP_ERROR_WINDOW_MOVE;
         handoff = space_is_visible(src_sid) && (by_rule || wm->focused_window_id == window->id);
     }
 
@@ -2255,7 +2306,7 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         window_manager_purify_window(wm, window);
     }
 
-    if (!carry) space_manager_move_window_to_space(dst_sid, window);
+    if (!carry && !move_float) space_manager_move_window_to_space(dst_sid, window);
     SLSSpaceSetFrontPSN(g_connection, dst_sid, window->application->psn);
 
     if (window_manager_should_manage_window(window)) {

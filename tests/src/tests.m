@@ -85,13 +85,28 @@ TEST_FUNC(release_in_app_expose,
     TEST_CHECK(g_mouse_state.current_action, MOUSE_MODE_NONE);
 });
 
+TEST_FUNC(floating_display_origin,
+{
+    CGRect src = CGRectMake(-1920, 30, 1920, 1040);
+    CGRect dst = CGRectMake(0, 60, 1280, 740);
+    CGPoint translated = window_manager_floating_origin(CGRectMake(-1800, 90, 400, 300), src, dst);
+    TEST_CHECK(CGPointEqualToPoint(translated, CGPointMake(120, 120)), true);
+
+    CGPoint clipped = window_manager_floating_origin(CGRectMake(-420, 650, 400, 300), src, dst);
+    TEST_CHECK(CGPointEqualToPoint(clipped, CGPointMake(880, 500)), true);
+
+    CGPoint oversized = window_manager_floating_origin(src, src, dst);
+    TEST_CHECK(CGPointEqualToPoint(oversized, dst.origin), true);
+});
+
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
     TEST_ENTRY(display_area_is_in_direction)                   \
     TEST_ENTRY(closest_display_in_direction)                   \
     TEST_ENTRY(view_zoom_layer)                                \
     TEST_ENTRY(menu_focus_mode)                                \
-    TEST_ENTRY(release_in_app_expose)
+    TEST_ENTRY(release_in_app_expose)                          \
+    TEST_ENTRY(floating_display_origin)
 
 static struct {
     char *name;
