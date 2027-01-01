@@ -333,10 +333,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_list[i];
 
-        if (!__sync_bool_compare_and_swap(&window->id_ptr, &window->id, NULL)) {
-            window->application = NULL;
-            continue;
-        }
+        bool destroy_queued = !__sync_bool_compare_and_swap(&window->id_ptr, &window->id, NULL);
 
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
         if (view) {
@@ -368,7 +365,11 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
         window_manager_remove_scratchpad_for_window(&g_window_manager, window, false);
         window_manager_remove_window(&g_window_manager, window->id);
         window_unobserve(window);
-        window_destroy(window);
+
+        // AX may have claimed destruction behind this event (#2210). Detach
+        // while the observer is alive, leaving only the allocation to its event.
+        if (destroy_queued) window->application = NULL;
+        else window_destroy(window);
     }
 
     application_unobserve(application);
@@ -682,7 +683,12 @@ static EVENT_HANDLER(WINDOW_DESTROYED)
         return;
     }
 
-    debug("%s: %s %d\n", __FUNCTION__, window->application ? window->application->name : "<unknown>", window->id);
+    if (!window->application) {
+        window_destroy(window);
+        return;
+    }
+
+    debug("%s: %s %d\n", __FUNCTION__, window->application->name, window->id);
 
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     if (view) {
