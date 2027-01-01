@@ -79,6 +79,7 @@ struct application
     bool is_hidden;
     bool ax_retry;
     bool refresh_pending;
+    bool refresh_timed_out;
 };
 
 bool application_is_frontmost(struct application *application);

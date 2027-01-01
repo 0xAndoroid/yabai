@@ -2866,7 +2866,7 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_manager_find_window(wm, window_list[i]);
         if (!window) {
-            if (space_is_visible(view->sid)) retry_missing_window(window_list[i]);
+            if (space_is_visible(view->sid)) retry_missing_window(window_list[i], false);
             continue;
         }
 

@@ -114,15 +114,19 @@ static void application_retry_windows(struct application *application, int attem
 {
     if (application && !application->refresh_pending) {
         application->refresh_pending = application_retry(application->psn, application->pid, APPLICATION_REFRESH, attempt);
+        application->refresh_timed_out = !application->refresh_pending;
     }
 }
 
-static void retry_missing_window(uint32_t wid)
+// Space and focus events repeat while an app stays hung. After a chain runs
+// out, only the app itself (an AX event) or activating it starts another.
+static void retry_missing_window(uint32_t wid, bool app_answered)
 {
     int cid;
     pid_t pid;
     if (wid && !SLSGetWindowOwner(g_connection, wid, &cid) && !SLSConnectionGetPID(cid, &pid)) {
-        application_retry_windows(window_manager_find_application(&g_window_manager, pid), 0);
+        struct application *application = window_manager_find_application(&g_window_manager, pid);
+        if (application && (app_answered || !application->refresh_timed_out)) application_retry_windows(application, 0);
     }
 }
 
@@ -245,7 +249,11 @@ static EVENT_HANDLER(APPLICATION_REFRESH)
     }
 
     application->refresh_pending = false;
+
+    // A retry only probes a busy app; don't hold the event loop for the 1 s global timeout.
+    AXUIElementSetMessagingTimeout(application->ref, 0.25f);
     application_add_windows(application, param1);
+    AXUIElementSetMessagingTimeout(application->ref, 0.0f);
 }
 
 static void application_add_windows(struct application *application, int attempt)
@@ -442,6 +450,7 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
     }
 
     if (!application_is_frontmost(application)) { LOG_IGNORED(0, "no longer frontmost"); return; }
+    application->refresh_timed_out = false;
 
     if (g_space_manager.skip_window_focus_animation) {
         uint64_t psn_sid = process_manager_active_space_for_psn(application->connection);
@@ -768,7 +777,7 @@ static EVENT_HANDLER(WINDOW_FOCUSED)
     struct window *window = window_manager_find_window(&g_window_manager, window_id);
     if (!window) {
         LOG_IGNORED(window_id, "not yet observed");
-        retry_missing_window(window_id);
+        retry_missing_window(window_id, param1 == WINDOW_EVENT_AX_ELEMENT);
         window_manager_add_lost_focused_event(&g_window_manager, window_id);
         return;
     }
