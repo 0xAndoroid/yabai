@@ -72,12 +72,26 @@ TEST_FUNC(menu_focus_mode,
     table_free(&g_window_manager.application);
 });
 
+TEST_FUNC(release_in_app_expose,
+{
+    struct window window = { .id = 1 };
+    g_mouse_state.window = &window;
+    g_mouse_state.current_action = MOUSE_MODE_MOVE;
+    g_mission_control_mode = MISSION_CONTROL_MODE_SHOW_FRONT_WINDOWS;
+    CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGPointZero, kCGMouseButtonLeft);
+    EVENT_HANDLER_MOUSE_UP(up, 1);
+    g_mission_control_mode = MISSION_CONTROL_MODE_INACTIVE;
+    TEST_CHECK(g_mouse_state.window == NULL, true);
+    TEST_CHECK(g_mouse_state.current_action, MOUSE_MODE_NONE);
+});
+
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
     TEST_ENTRY(display_area_is_in_direction)                   \
     TEST_ENTRY(closest_display_in_direction)                   \
     TEST_ENTRY(view_zoom_layer)                                \
-    TEST_ENTRY(menu_focus_mode)
+    TEST_ENTRY(menu_focus_mode)                                \
+    TEST_ENTRY(release_in_app_expose)
 
 static struct {
     char *name;

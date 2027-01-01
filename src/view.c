@@ -708,7 +708,8 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
                       : view->root;
 
     if (child->insert_dir) {
-        parent->feedback_window = child->feedback_window;
+        // The ordering table holds the leaf pointer, not just the feedback window ID.
+        insert_feedback_destroy(child);
         parent->insert_dir      = child->insert_dir;
         parent->split           = child->split;
         parent->child           = child->child;

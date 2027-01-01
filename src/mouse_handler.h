@@ -77,7 +77,7 @@ struct mouse_state
     CGRect window_frame;
     uint32_t ffm_window_id;
     uint8_t direction;
-    struct window_node *feedback_node;
+    struct window_node feedback_node;
 };
 
 static char *mouse_mod_str[] =
@@ -99,6 +99,8 @@ static char *mouse_mode_str[] =
     [MOUSE_MODE_STACK]  = "stack"
 };
 
+void mouse_clear_feedback(struct mouse_state *ms);
+void mouse_show_feedback(struct mouse_state *ms, struct window_node *node, int direction);
 void mouse_window_info_populate(struct mouse_state *ms, struct mouse_window_info *info);
 enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struct window_node *src_node, struct window *dst_window, CGPoint point);
 void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, struct window *src_window, struct view *dst_view, struct window *dst_window);

@@ -295,6 +295,9 @@ struct view *window_manager_find_managed_window(struct window_manager *wm, struc
 
 void window_manager_remove_managed_window(struct window_manager *wm, uint32_t wid)
 {
+    if (g_mouse_state.feedback_node.window_order[0] == wid || (g_mouse_state.window && g_mouse_state.window->id == wid)) {
+        mouse_clear_feedback(&g_mouse_state);
+    }
     table_remove(&wm->managed_window, &wid);
 }
 
@@ -1864,6 +1867,8 @@ enum window_op_error window_manager_set_window_insertion(struct space_manager *s
 
     struct window_node *node = view_find_window_node(view, window->id);
     if (!node) return WINDOW_OP_ERROR_INVALID_SRC_NODE;
+
+    if (g_mouse_state.feedback_node.window_order[0] == node->window_order[0]) mouse_clear_feedback(&g_mouse_state);
 
     if (view->insertion_point && view->insertion_point != window->id) {
         struct window_node *insert_node = view_find_window_node(view, view->insertion_point);

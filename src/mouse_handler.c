@@ -87,6 +87,32 @@ static MOUSE_HANDLER(mouse_handler)
 }
 #pragma clang diagnostic pop
 
+void mouse_clear_feedback(struct mouse_state *ms)
+{
+    if (!ms->feedback_node.insert_dir) return;
+    insert_feedback_destroy(&ms->feedback_node);
+    ms->feedback_node.insert_dir = 0;
+    ms->feedback_node.window_order[0] = 0;
+}
+
+void mouse_show_feedback(struct mouse_state *ms, struct window_node *node, int direction)
+{
+    // A drag can outlive either BSP leaf. Never borrow its insertion mark for the preview.
+    struct window_node *preview = &ms->feedback_node;
+    if (!direction || node->insert_dir) {
+        mouse_clear_feedback(ms);
+        return;
+    }
+
+    if (preview->window_order[0] != node->window_order[0]) mouse_clear_feedback(ms);
+    if (preview->insert_dir == direction && !memcmp(&preview->area, &node->area, sizeof(node->area))) return;
+
+    preview->window_order[0] = node->window_order[0];
+    preview->area = node->area;
+    preview->insert_dir = direction;
+    insert_feedback_show(preview);
+}
+
 void mouse_window_info_populate(struct mouse_state *ms, struct mouse_window_info *info)
 {
     CGRect frame = ms->window->frame;
