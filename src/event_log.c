@@ -25,8 +25,8 @@ struct log_record
 };
 
 static struct {
-    atomic_int level;
-    atomic_bool failed, notified;
+    atomic_int level, error;
+    atomic_bool notified;
     atomic_uint_fast64_t head, tail, dropped;
     struct {
         atomic_bool ready;
@@ -41,10 +41,12 @@ static enum event_log_level event_log_level(void)
     return atomic_load_explicit(&g_log.level, memory_order_relaxed);
 }
 
-static void event_log_set_level(enum event_log_level level)
+static int event_log_set_level(enum event_log_level level)
 {
     atomic_store(&g_log.level, level);
-    if (atomic_load(&g_log.failed)) atomic_store(&g_log.level, EVENT_LOG_OFF);
+    int error = atomic_load(&g_log.error);
+    if (error) atomic_store(&g_log.level, EVENT_LOG_OFF);
+    return level == EVENT_LOG_OFF ? 0 : error;
 }
 
 static void event_log_notify(void)
@@ -128,6 +130,9 @@ static void event_log_order(uint64_t sid, const uint32_t *list, int count)
 static uint64_t log_command_id;
 static const char *log_command_error;
 static bool log_command_started;
+static struct log_record *log_parsing;
+static uint64_t log_parsing_index;
+static const char *log_next_token, *log_current_token, *log_end;
 
 static size_t event_log_blocks(size_t bytes)
 {
@@ -141,15 +146,51 @@ static void event_log_command(const char *message, size_t size)
     log_command_error = NULL;
     log_command_started = event_log_level() && size;
     if (!log_command_started) return;
-    uint64_t index;
-    struct log_record *r = event_log_reserve(event_log_blocks(size), &index);
+    bool verbose = event_log_level() == EVENT_LOG_VERBOSE;
+    struct log_record *r = event_log_reserve(verbose ? event_log_blocks(size) : 1, &log_parsing_index);
     if (!r) return;
     r->fields = (struct event_log_fields){ .kind = "command", LOG_VALUE("command_id", log_command_id) };
+    if (!verbose) {
+        // Reserve the command's position before its effects. Publish only after
+        // the parser has filled in the accepted arguments, never the raw wire.
+        log_parsing = r;
+        log_next_token = message;
+        log_end = message + size;
+        log_current_token = NULL;
+        r->command_size = 1;
+        r->command[0] = 0;
+        return;
+    }
     r->command_size = size;
-    for (size_t offset = 0, i = index; offset < size; offset += sizeof(r->command), ++i) {
+    for (size_t offset = 0, i = log_parsing_index; offset < size; offset += sizeof(r->command), ++i) {
         memcpy(event_log_slot(i)->command, message + offset, min(size - offset, sizeof(r->command)));
     }
-    event_log_publish(index);
+    event_log_publish(log_parsing_index);
+}
+
+// One empty field per top-level token until the parser recognizes it. Ignore
+// lookahead repeats and nested selectors inside rule key/value strings.
+static void event_log_token(const char *text, size_t length)
+{
+    struct log_record *r = log_parsing;
+    if (!r || text != log_next_token || !length) return;
+    log_next_token = text + length + 1;
+    if (r->command_size == sizeof(r->command)) return;
+    log_current_token = text;
+    r->command[r->command_size++] = 0;
+}
+
+static void event_log_accept(const char *text, size_t length)
+{
+    struct log_record *r = log_parsing;
+    if (!r || text != log_current_token || text + length + 1 != log_next_token) return;
+    if (length > sizeof(r->command) - r->command_size) return;
+    // parse_properties splits a validated property list in place.
+    char *dst = r->command + r->command_size - 2;
+    for (size_t i = 0; i < length; ++i) dst[i] = text[i] ? text[i] : ',';
+    r->command_size += length;
+    r->command[r->command_size-2] = r->command[r->command_size-1] = 0;
+    log_current_token = NULL;
 }
 
 static void event_log_failure(const char *format)
@@ -160,72 +201,15 @@ static void event_log_failure(const char *format)
 static void event_log_result(void)
 {
     if (!log_command_started) return;
+    if (log_parsing) {
+        if (log_next_token < log_end && *log_next_token) event_log_token(log_next_token, log_end - log_next_token - 1);
+        event_log_publish(log_parsing_index);
+        log_parsing = NULL;
+    }
     event_log_push((struct event_log_fields){
         .kind = "command_result", LOG_VALUE("command_id", log_command_id),
         .result = log_command_error ? "error" : "ok", .reason = log_command_error
     }, NULL, NULL);
-}
-
-static bool event_log_one_of(const char *word, const char *words)
-{
-    size_t length = strlen(word);
-    while (*words) {
-        size_t n = strcspn(words, " ");
-        if (length == n && !memcmp(word, words, n)) return true;
-        words += n + (words[n] != 0);
-    }
-    return false;
-}
-
-static bool event_log_safe_arg(const char *domain, const char *previous, const char *arg, unsigned position)
-{
-    if (!position) return event_log_one_of(arg, "config display space window query rule signal");
-    if (event_log_one_of(domain, "rule signal")) return position == 1 && event_log_one_of(arg, "--add --remove --apply --list");
-    if (!event_log_one_of(domain, "config display space window query")) return false;
-    if (event_log_one_of(previous, "--label --scratchpad")) return false;
-    if (!strcmp(previous, "--toggle")) {
-        if (!strcmp(domain, "window")) return event_log_one_of(arg, "float sticky shadow split zoom-parent zoom-fullscreen windowed-fullscreen native-fullscreen expose pip");
-        return event_log_one_of(arg, "padding gap mission-control show-desktop");
-    }
-    bool number = *arg && strspn(arg, "0123456789") == strlen(arg);
-    if (!strcmp(previous, "--space") || (!strcmp(domain, "space") && event_log_one_of(previous, "--focus --switch --move --swap --destroy")))
-        return number || event_log_one_of(arg, "prev next first last recent mouse");
-    if (event_log_one_of(previous, "--display --create") || (!strcmp(domain, "display") && !strcmp(previous, "--focus")))
-        return number || event_log_one_of(arg, "prev next first last recent mouse north south east west");
-    if (event_log_one_of(arg,
-            "--focus --close --minimize --deminimize --display --space --window --swap --warp --stack --insert "
-            "--grid --move --resize --ratio --sub-layer --opacity --raise --lower --toggle --scratchpad --switch "
-            "--create --destroy --equalize --balance --mirror --rotate --padding --gap --layout --label "
-            "--displays --spaces --windows")) return true;
-    if (number) return true;
-    if (position == 1 && !strcmp(domain, "space")) return event_log_one_of(arg, "prev next first last recent mouse");
-    if (position == 1 && !strcmp(domain, "display")) return event_log_one_of(arg, "prev next first last recent mouse north south east west");
-    if (!strcmp(domain, "config")) {
-        return event_log_one_of(arg,
-            "debug_output event_log mouse_follows_focus focus_follows_mouse display_arrangement_order "
-            "window_origin_display window_placement window_insertion_point window_zoom_persist window_opacity "
-            "window_opacity_duration window_animation_duration window_animation_easing window_shadow "
-            "menubar_opacity active_window_opacity normal_window_opacity insert_feedback_color top_padding "
-            "bottom_padding left_padding right_padding layout window_gap split_ratio split_type auto_balance "
-            "mouse_modifier mouse_action1 mouse_action2 mouse_drop_action external_bar "
-            "skip_window_focus_animation on off verbose autofocus autoraise default horizontal vertical focused "
-            "cursor first_child second_child first last float bsp stack auto alt shift cmd ctrl fn move resize "
-            "swap main all");
-    }
-    if (event_log_one_of(previous, "--move --resize --ratio --grid --padding --gap --opacity")) {
-        size_t n = strcspn(arg, ":");
-        const char *numbers = arg;
-        if (arg[n] && n < 16) {
-            char prefix[16] = {0};
-            memcpy(prefix, arg, n);
-            if (event_log_one_of(prefix, "abs rel top bottom left right top_left top_right bottom_left bottom_right")) numbers += n + 1;
-        }
-        return *numbers && strspn(numbers, "0123456789:.-+") == strlen(numbers);
-    }
-    if (!strncmp(arg, "stack.", 6)) arg += 6;
-    return event_log_one_of(arg,
-            "prev next first last recent mouse north south east west largest smallest sibling first_nephew "
-            "second_nephew uncle first_cousin second_cousin stack x-axis y-axis float bsp below normal above auto");
 }
 
 static NSArray *event_log_args(uint64_t index, struct log_record *r)
@@ -236,11 +220,9 @@ static NSArray *event_log_args(uint64_t index, struct log_record *r)
         memcpy(bytes + offset, event_log_slot(index++)->command, min(r->command_size - offset, sizeof(r->command)));
     }
     NSMutableArray *args = [NSMutableArray array];
-    const char *previous = "";
     for (const char *arg = bytes; arg < bytes + r->command_size - 1; arg += strlen(arg) + 1) {
-        bool show = r->verbose || event_log_safe_arg(bytes, previous, arg, (unsigned)args.count);
+        bool show = r->verbose || *arg;
         [args addObject:show ? ([NSString stringWithUTF8String:arg] ?: @"<invalid UTF-8>") : @"<redacted>"];
-        previous = arg;
     }
     return args;
 }
@@ -249,6 +231,8 @@ struct log_file
 {
     int directory, fd;
     off_t size;
+    dev_t device;
+    ino_t inode;
     NSMutableData *buffer;
 };
 
@@ -257,8 +241,11 @@ static bool event_log_open(struct log_file *file)
     int flags = O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
     file->fd = openat(file->directory, "events.log", flags, 0600);
     struct stat st;
-    if (file->fd < 0 || fstat(file->fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 ||
-        st.st_uid != geteuid() || fchmod(file->fd, 0600)) return false;
+    if (file->fd < 0 || fstat(file->fd, &st)) return false;
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid()) { errno = EPERM; return false; }
+    if (fchmod(file->fd, 0600)) return false;
+    file->device = st.st_dev;
+    file->inode = st.st_ino;
     file->size = st.st_size;
     return true;
 }
@@ -267,9 +254,9 @@ static bool event_log_directory(struct log_file *file)
 {
     const char *home = getenv("HOME");
     if (!home || !*home) home = NSHomeDirectory().fileSystemRepresentation;
-    if (!home || !*home) return false;
+    if (!home || !*home) { errno = ENOENT; return false; }
     char path[PATH_MAX];
-    if (snprintf(path, sizeof(path), "%s/Library/Logs/yabai", home) >= (int)sizeof(path)) return false;
+    if (snprintf(path, sizeof(path), "%s/Library/Logs/yabai", home) >= (int)sizeof(path)) { errno = ENAMETOOLONG; return false; }
     for (char *p = path + strlen(home) + 1;; ++p) {
         if (*p && *p != '/') continue;
         char c = *p;
@@ -286,12 +273,29 @@ static bool event_log_flush(struct log_file *file)
 {
     size_t length = file->buffer.length;
     if (!length) return true;
+    struct stat named;
+    if (fstatat(file->directory, "events.log", &named, AT_SYMLINK_NOFOLLOW) ||
+        named.st_dev != file->device || named.st_ino != file->inode ||
+        named.st_nlink != 1 || (named.st_mode & 0777) != 0600 || named.st_uid != geteuid()) {
+        close(file->fd);
+        if (!event_log_open(file)) return false;
+    } else {
+        file->size = named.st_size;
+    }
+    if (file->size > EVENT_LOG_LIMIT - (off_t)length) {
+        close(file->fd);
+        file->fd = -1;
+        if (renameat(file->directory, "events.log", file->directory, "events.log.1") || !event_log_open(file)) return false;
+    }
     ssize_t written;
     do {
         written = write(file->fd, file->buffer.bytes, length);
     } while (written < 0 && errno == EINTR);
     if (written != (ssize_t)length) {
-        if (written > 0) ftruncate(file->fd, file->size);
+        if (written >= 0) {
+            if (written > 0) ftruncate(file->fd, file->size);
+            errno = ENOSPC;
+        }
         return false;
     }
     file->size += written;
@@ -302,13 +306,9 @@ static bool event_log_flush(struct log_file *file)
 static bool event_log_write(struct log_file *file, NSDictionary *object)
 {
     NSData *line = [NSJSONSerialization dataWithJSONObject:object options:0 error:NULL];
-    if (!line || line.length >= EVENT_LOG_LIMIT) return false;
-    if (file->size + (off_t)(file->buffer.length + line.length + 1) > EVENT_LOG_LIMIT) {
-        if (!event_log_flush(file)) return false;
-        close(file->fd);
-        file->fd = -1;
-        if (renameat(file->directory, "events.log", file->directory, "events.log.1") || !event_log_open(file)) return false;
-    }
+    if (!line) { errno = EINVAL; return false; }
+    if (line.length >= EVENT_LOG_LIMIT) { errno = EFBIG; return false; }
+    if (file->buffer.length + line.length + 1 > EVENT_LOG_LIMIT && !event_log_flush(file)) return false;
     [file->buffer appendData:line];
     [file->buffer appendBytes:"\n" length:1];
     return file->buffer.length < 65536 || event_log_flush(file);
@@ -329,7 +329,44 @@ static void event_log_startup(NSMutableDictionary *json)
     json[@"sa_socket"] = @(!lstat(g_sa_socket_file, &st) && S_ISSOCK(st.st_mode));
 }
 
-static bool event_log_emit(struct log_file *file, struct log_record *r, uint64_t index)
+// The event thread queues this after applying the frame and attempting any
+// raise. Use WindowServer's snapshot, not the daemon's mutable window table.
+struct order_sample { NSArray *windows; uint64_t time_ns; };
+
+static void event_log_zoom_order(NSMutableDictionary *json, uint32_t wid, struct order_sample *sample)
+{
+    NSArray *list = sample->windows;
+    json[@"sampled_after_ns"] = @(sample->time_ns);
+    NSUInteger limit = MIN(list.count, 128), target = 0;
+    while (target < limit && [list[target][(id)kCGWindowNumber] unsignedIntValue] != wid) ++target;
+    if (target == limit) {
+        json[@"rank"] = [NSNull null];
+        json[@"order_unknown"] = !list ? @"query failed" : list.count > limit ? @"sample limit" : @"not on screen";
+        return;
+    }
+    json[@"rank"] = @(target + 1);
+    CGRect bounds;
+    bool known = CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)list[target][(id)kCGWindowBounds], &bounds);
+    NSMutableArray *front = [NSMutableArray array];
+    NSUInteger overlaps = 0;
+    for (NSUInteger i = 0; i < target; ++i) {
+        NSDictionary *window = list[i];
+        CGRect rect;
+        if (!CGRectMakeWithDictionaryRepresentation((CFDictionaryRef)window[(id)kCGWindowBounds], &rect)) known = false;
+        bool intersects = known && CGRectIntersectsRect(bounds, rect) && [window[(id)kCGWindowAlpha] doubleValue] > 0;
+        if (intersects) ++overlaps;
+        if (front.count < 16) {
+            [front addObject:@{ @"window": window[(id)kCGWindowNumber] ?: [NSNull null],
+                                @"app": window[(id)kCGWindowOwnerName] ?: @"unknown",
+                                @"layer": window[(id)kCGWindowLayer] ?: [NSNull null],
+                                @"overlaps": known ? @(intersects) : [NSNull null] }];
+        }
+    }
+    json[@"in_front"] = front;
+    json[@"overlapping_in_front"] = known ? @(overlaps) : [NSNull null];
+}
+
+static bool event_log_emit(struct log_file *file, struct log_record *r, uint64_t index, struct order_sample *sample)
 {
     @autoreleasepool {
         struct event_log_fields f = r->fields;
@@ -368,24 +405,15 @@ static bool event_log_emit(struct log_file *file, struct log_record *r, uint64_t
             }
         }
         if (!strcmp(f.kind, "start")) event_log_startup(json);
-        if (r->verbose && f.sid && !strncmp(f.kind, "zoom_", 5)) {
-            // The normal space_window_list helper shares event-thread scratch storage.
-            uint64_t set = 0, clear = 0;
-            CFArrayRef list = SLSCopyWindowsWithOptionsAndTags(g_connection, 0, (CFArrayRef)@[@(f.sid)], 2, &set, &clear);
-            if (list) {
-                CFIndex count = CFArrayGetCount(list);
-                json[@"async_space_order"] = [(NSArray *)list subarrayWithRange:NSMakeRange(0, min(count, 16))];
-                CFRelease(list);
-            }
-        }
+        if (sample) event_log_zoom_order(json, f.wid, sample);
         return event_log_write(file, json);
     }
 }
 
 static void event_log_drain(struct log_file *file)
 {
-    struct log_record pending[16];
-    int count = 0;
+    struct log_record pending[16], zoom[128];
+    int count = 0, zoom_count = 0;
     uint64_t deadline = 0;
     for (;;) {
         atomic_exchange(&g_log.notified, false);
@@ -393,14 +421,14 @@ static void event_log_drain(struct log_file *file)
         if (dropped) {
             struct log_record r = { .fields = { .kind = "dropped", LOG_VALUE("count", dropped) }, .title_length = -1,
                                     .time_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), .wall_ms = clock_gettime_nsec_np(CLOCK_REALTIME) / NSEC_PER_MSEC };
-            if (!event_log_emit(file, &r, 0)) return;
+            if (!event_log_emit(file, &r, 0, NULL)) return;
         }
         uint64_t tail = atomic_load(&g_log.tail);
         uint64_t end = atomic_load(&g_log.head);
         while (tail != end && atomic_load_explicit(&g_log.slots[tail % EVENT_LOG_CAPACITY].ready, memory_order_acquire)) {
             struct log_record *r = event_log_slot(tail);
             if (!r->fields.geometry || count == array_count(pending) || r->time_ns >= deadline) {
-                for (int i = 0; i < count; ++i) if (!event_log_emit(file, &pending[i], 0)) return;
+                for (int i = 0; i < count; ++i) if (!event_log_emit(file, &pending[i], 0, NULL)) return;
                 count = 0;
             }
             if (r->fields.geometry) {
@@ -415,19 +443,41 @@ static void event_log_drain(struct log_file *file)
                     }
                 }
                 pending[count++] = *r;
-            } else if (!event_log_emit(file, r, tail)) return;
+            } else if (!strcmp(r->fields.kind, "zoom_order")) {
+                if (zoom_count < array_count(zoom)) zoom[zoom_count++] = *r;
+                else atomic_fetch_add(&g_log.dropped, 1);
+            } else if (!event_log_emit(file, r, tail, NULL)) return;
             size_t blocks = event_log_blocks(r->command_size);
             atomic_store(&g_log.slots[tail % EVENT_LOG_CAPACITY].ready, false);
             tail += blocks;
             atomic_store(&g_log.tail, tail);
         }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        if (count && now >= deadline) {
+            for (int i = 0; i < count; ++i) if (!event_log_emit(file, &pending[i], 0, NULL)) return;
+            count = 0;
+        }
+        // AXRaise can succeed a few frames before WindowServer changes order.
+        // Keep draining other records; zoom events due together share a snapshot.
+        if (zoom_count && now >= zoom[0].time_ns + EVENT_LOG_INTERVAL) {
+            @autoreleasepool {
+                struct order_sample sample;
+                sample.windows = [(NSArray *)CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID) autorelease];
+                sample.time_ns = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+                int due = 0;
+                while (due < zoom_count && now >= zoom[due].time_ns + EVENT_LOG_INTERVAL) {
+                    if (!event_log_emit(file, &zoom[due++], 0, &sample)) return;
+                }
+                zoom_count -= due;
+                memmove(zoom, zoom + due, zoom_count * sizeof(*zoom));
+            }
+        }
         dispatch_time_t timeout = DISPATCH_TIME_FOREVER;
-        if (count) {
-            uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-            if (now >= deadline) {
-                for (int i = 0; i < count; ++i) if (!event_log_emit(file, &pending[i], 0)) return;
-                count = 0;
-            } else timeout = dispatch_time(DISPATCH_TIME_NOW, deadline - now);
+        if (count || zoom_count) {
+            uint64_t next = count ? deadline : UINT64_MAX;
+            if (zoom_count) next = MIN(next, zoom[0].time_ns + EVENT_LOG_INTERVAL);
+            now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            timeout = dispatch_time(DISPATCH_TIME_NOW, next > now ? next - now : 0);
         }
         if (!event_log_flush(file)) return;
         // Batch bursts without a periodic wakeup or a syscall for every command.
@@ -435,11 +485,12 @@ static void event_log_drain(struct log_file *file)
     }
 }
 
-static void event_log_disable(void)
+static void event_log_disable(int error)
 {
-    atomic_store(&g_log.failed, true);
+    if (!error) error = EIO;
+    atomic_store(&g_log.error, error);
     event_log_set_level(EVENT_LOG_OFF);
-    warn("yabai: cannot write ~/Library/Logs/yabai/events.log; event logging disabled.\n");
+    warn("yabai: cannot write ~/Library/Logs/yabai/events.log: %s; event logging disabled.\n", strerror(error));
 }
 
 static void *event_log_writer(void *context)
@@ -451,10 +502,10 @@ static void *event_log_writer(void *context)
     @autoreleasepool {
         file.buffer = [NSMutableData dataWithCapacity:65536];
         if (event_log_directory(&file)) event_log_drain(&file);
+        event_log_disable(errno);
     }
     if (file.fd >= 0) close(file.fd);
     if (file.directory >= 0) close(file.directory);
-    event_log_disable();
     return NULL;
 }
 
@@ -465,8 +516,9 @@ static void event_log_begin(int major, int minor, int patch)
     g_log.patch = patch;
     g_log.wake = dispatch_semaphore_create(0);
     pthread_t writer;
-    if (!g_log.wake || pthread_create(&writer, NULL, event_log_writer, NULL)) {
-        event_log_disable();
+    int error = g_log.wake ? pthread_create(&writer, NULL, event_log_writer, NULL) : ENOMEM;
+    if (error) {
+        event_log_disable(error);
         return;
     }
     pthread_detach(writer);

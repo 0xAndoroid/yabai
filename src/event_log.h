@@ -17,11 +17,13 @@ struct event_log_fields
 };
 
 static enum event_log_level event_log_level(void);
-static void event_log_set_level(enum event_log_level level);
+static int event_log_set_level(enum event_log_level level);
 static void event_log_begin(int major, int minor, int patch);
 static void event_log_push(struct event_log_fields fields, struct window *window, struct application *application);
 static void event_log_order(uint64_t sid, const uint32_t *list, int count);
 static void event_log_command(const char *message, size_t size);
+static void event_log_token(const char *text, size_t length);
+static void event_log_accept(const char *text, size_t length);
 static void event_log_failure(const char *format);
 static void event_log_result(void);
 

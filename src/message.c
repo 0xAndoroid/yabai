@@ -305,6 +305,7 @@ static struct token get_token(char **message)
         ++(*message);
     }
     token.length = *message - token.text;
+    event_log_token(token.text, token.length);
 
     if ((*message)[0] == '\0' && (*message)[1] != '\0') {
         ++(*message);
@@ -325,7 +326,7 @@ static bool token_prefix(struct token token, char *match)
     return *at == 0;
 }
 
-static bool token_equals(struct token token, char *match)
+static bool token_matches(struct token token, char *match)
 {
     char *at = match;
     for (int i = 0; i < token.length; ++i, ++at) {
@@ -334,6 +335,13 @@ static bool token_equals(struct token token, char *match)
         }
     }
     return *at == 0;
+}
+
+static bool token_equals(struct token token, char *keyword)
+{
+    if (!token_matches(token, keyword)) return false;
+    event_log_accept(token.text, token.length);
+    return true;
 }
 
 static inline bool token_is_valid(struct token token)
@@ -571,7 +579,7 @@ static bool parse_label(FILE *rsp, struct token token, enum label_type type, cha
     default: break;
     case LABEL_DISPLAY: {
         for (int i = 0; i < array_count(reserved_display_identifiers); ++i) {
-            if (token_equals(token, reserved_display_identifiers[i])) {
+            if (token_matches(token, reserved_display_identifiers[i])) {
                 daemon_fail(rsp, "'%.*s' is a reserved keyword and cannot be used as a label.\n", token.length, token.text);
                 return false;
             }
@@ -579,7 +587,7 @@ static bool parse_label(FILE *rsp, struct token token, enum label_type type, cha
     } break;
     case LABEL_SPACE: {
         for (int i = 0; i < array_count(reserved_space_identifiers); ++i) {
-            if (token_equals(token, reserved_space_identifiers[i])) {
+            if (token_matches(token, reserved_space_identifiers[i])) {
                 daemon_fail(rsp, "'%.*s' is a reserved keyword and cannot be used as a label.\n", token.length, token.text);
                 return false;
             }
@@ -587,7 +595,7 @@ static bool parse_label(FILE *rsp, struct token token, enum label_type type, cha
     } break;
     case LABEL_WINDOW: {
         for (int i = 0; i < array_count(reserved_window_identifiers); ++i) {
-            if (token_equals(token, reserved_window_identifiers[i])) {
+            if (token_matches(token, reserved_window_identifiers[i])) {
                 daemon_fail(rsp, "'%.*s' is a reserved keyword and cannot be used as a scratchpad.\n", token.length, token.text);
                 return false;
             }
@@ -648,8 +656,11 @@ static struct properties parse_properties(FILE *rsp, struct token token, uint64_
         }
     }
 
+    if (result.did_parse && !result.did_error) event_log_accept(token.text, token.length);
     return result;
 }
+
+enum selector_mode { SELECTOR_REQUIRED, SELECTOR_OPTIONAL, SELECTOR_QUERY };
 
 struct selector
 {
@@ -664,7 +675,7 @@ struct selector
     };
 };
 
-static struct selector parse_display_selector(FILE *rsp, char **message, uint32_t acting_did, bool optional)
+static struct selector parse_display_selector(FILE *rsp, char **message, uint32_t acting_did, enum selector_mode mode)
 {
     TIME_FUNCTION;
 
@@ -672,6 +683,7 @@ static struct selector parse_display_selector(FILE *rsp, char **message, uint32_
 
     struct token_value value = token_to_value(result.token);
     if (value.type == TOKEN_TYPE_INT) {
+        event_log_accept(value.token.text, value.token.length);
         uint32_t did = display_manager_arrangement_display_id(value.int_value);
         if (did) {
             result.did = did;
@@ -780,17 +792,18 @@ static struct selector parse_display_selector(FILE *rsp, char **message, uint32_
         }
     } else if (value.type == TOKEN_TYPE_INVALID) {
         result.did_parse = false;
-        if (!optional) daemon_fail(rsp, "value '%.*s' is not a valid option for DISPLAY_SEL\n", result.token.length, result.token.text);
+        if (mode == SELECTOR_REQUIRED) daemon_fail(rsp, "value '%.*s' is not a valid option for DISPLAY_SEL\n", result.token.length, result.token.text);
     } else {
         result.did_parse = false;
         daemon_fail(rsp, "value '%.*s' is not a valid option for DISPLAY_SEL\n", result.token.length, result.token.text);
     }
 
     if (rsp && result.did) LOG_EVENT("select_display", .did = result.did);
+    else if (rsp && mode == SELECTOR_QUERY && !token_is_valid(result.token)) LOG_EVENT("acting_display", .did = acting_did, .reason = "active");
     return result;
 }
 
-static struct selector parse_space_selector(FILE *rsp, char **message, uint64_t acting_sid, bool optional)
+static struct selector parse_space_selector(FILE *rsp, char **message, uint64_t acting_sid, enum selector_mode mode)
 {
     TIME_FUNCTION;
 
@@ -798,6 +811,7 @@ static struct selector parse_space_selector(FILE *rsp, char **message, uint64_t 
 
     struct token_value value = token_to_value(result.token);
     if (value.type == TOKEN_TYPE_INT) {
+        event_log_accept(value.token.text, value.token.length);
         uint64_t sid = space_manager_mission_control_space(value.int_value);
         if (sid) {
             result.sid = sid;
@@ -862,17 +876,18 @@ static struct selector parse_space_selector(FILE *rsp, char **message, uint64_t 
         }
     } else if (value.type == TOKEN_TYPE_INVALID) {
         result.did_parse = false;
-        if (!optional) daemon_fail(rsp, "value '%.*s' is not a valid option for SPACE_SEL\n", result.token.length, result.token.text);
+        if (mode == SELECTOR_REQUIRED) daemon_fail(rsp, "value '%.*s' is not a valid option for SPACE_SEL\n", result.token.length, result.token.text);
     } else {
         result.did_parse = false;
         daemon_fail(rsp, "value '%.*s' is not a valid option for SPACE_SEL\n", result.token.length, result.token.text);
     }
 
     if (rsp && result.sid) LOG_EVENT("select_space", .sid = result.sid);
+    else if (rsp && mode == SELECTOR_QUERY && !token_is_valid(result.token)) LOG_EVENT("acting_space", .sid = acting_sid, .reason = "active");
     return result;
 }
 
-static struct selector parse_window_selector(FILE *rsp, char **message, struct window *acting_window, bool optional)
+static struct selector parse_window_selector(FILE *rsp, char **message, struct window *acting_window, enum selector_mode mode)
 {
     TIME_FUNCTION;
 
@@ -880,6 +895,7 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
 
     struct token_value value = token_to_value(result.token);
     if (value.type == TOKEN_TYPE_INT) {
+        event_log_accept(value.token.text, value.token.length);
         struct window *window = window_manager_find_window(&g_window_manager, value.int_value);
         if (window) {
             result.window = window;
@@ -1113,6 +1129,7 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
                     result.did_parse = false;
                     daemon_fail(rsp, "value '%s%.*s' is not a valid option for WINDOW_SEL\n", ARGUMENT_COMMON_SEL_STACK_PREFIX, result.token.length, result.token.text);
                 }
+                if (result.did_parse) event_log_accept(value.token.text, value.token.length);
             } else {
                 daemon_fail(rsp, "could not locate the selected window.\n");
             }
@@ -1122,13 +1139,14 @@ static struct selector parse_window_selector(FILE *rsp, char **message, struct w
         }
     } else if (value.type == TOKEN_TYPE_INVALID) {
         result.did_parse = false;
-        if (!optional) daemon_fail(rsp, "value '%.*s' is not a valid option for WINDOW_SEL\n", result.token.length, result.token.text);
+        if (mode == SELECTOR_REQUIRED) daemon_fail(rsp, "value '%.*s' is not a valid option for WINDOW_SEL\n", result.token.length, result.token.text);
     } else {
         result.did_parse = false;
         daemon_fail(rsp, "value '%.*s' is not a valid option for WINDOW_SEL\n", result.token.length, result.token.text);
     }
 
     if (rsp && result.window) LOG_WINDOW("select_window", result.window);
+    else if (rsp && mode == SELECTOR_QUERY && !token_is_valid(result.token)) LOG_WINDOW("acting_window", acting_window, .reason = "focused");
     return result;
 }
 
@@ -1164,7 +1182,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
 
     bool found_selector = token_equals(selector, SELECTOR_CONFIG_SPACE);
     if (found_selector) {
-        struct selector space_selector = parse_space_selector(rsp, &message, 0, false);
+        struct selector space_selector = parse_space_selector(rsp, &message, 0, SELECTOR_REQUIRED);
         if (!space_selector.did_parse || !space_selector.sid) return;
 
         sel_sid = space_selector.sid;
@@ -1190,10 +1208,9 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 fprintf(rsp, "%s\n", levels[event_log_level()]);
             } else if (token_equals(value, "off")) {
                 event_log_set_level(EVENT_LOG_OFF);
-            } else if (token_equals(value, "on")) {
-                event_log_set_level(EVENT_LOG_ON);
-            } else if (token_equals(value, "verbose")) {
-                event_log_set_level(EVENT_LOG_VERBOSE);
+            } else if (token_equals(value, "on") || token_equals(value, "verbose")) {
+                int error = event_log_set_level(token_matches(value, "on") ? EVENT_LOG_ON : EVENT_LOG_VERBOSE);
+                if (error) daemon_fail(rsp, "event logging disabled: %s. Restart yabai after correcting the problem.\n", strerror(error));
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
@@ -1309,6 +1326,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%f\n", g_window_manager.window_opacity_duration);
             } else if (value.type == TOKEN_TYPE_FLOAT) {
+                if (isfinite(value.float_value)) event_log_accept(value.token.text, value.token.length);
                 g_window_manager.window_opacity_duration = value.float_value;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1318,6 +1336,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%f\n", g_window_manager.window_animation_duration);
             } else if (value.type == TOKEN_TYPE_FLOAT) {
+                if (isfinite(value.float_value)) event_log_accept(value.token.text, value.token.length);
                 if (value.float_value == 0.0f) {
                     g_window_manager.window_animation_duration = value.float_value;
                 } else if (!scripting_addition_is_sip_friendly()) {
@@ -1364,6 +1383,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%.4f\n", g_window_manager.menubar_opacity);
             } else if (value.type == TOKEN_TYPE_FLOAT && in_range_ii(value.float_value, 0.0f, 1.0f)) {
+                if (isfinite(value.float_value)) event_log_accept(value.token.text, value.token.length);
                 window_manager_set_menubar_opacity(&g_window_manager, value.float_value);
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1373,6 +1393,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%.4f\n", g_window_manager.active_window_opacity);
             } else if (value.type == TOKEN_TYPE_FLOAT && in_range_ei(value.float_value, 0.0f, 1.0f)) {
+                if (isfinite(value.float_value)) event_log_accept(value.token.text, value.token.length);
                 window_manager_set_active_window_opacity(&g_window_manager, value.float_value);
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1382,6 +1403,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%.4f\n", g_window_manager.normal_window_opacity);
             } else if (value.type == TOKEN_TYPE_FLOAT && in_range_ei(value.float_value, 0.0f, 1.0f)) {
+                if (isfinite(value.float_value)) event_log_accept(value.token.text, value.token.length);
                 window_manager_set_normal_window_opacity(&g_window_manager, value.float_value);
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1391,6 +1413,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "0x%x\n", g_window_manager.insert_feedback_color.p);
             } else if (value.type == TOKEN_TYPE_U32 && value.u32_value) {
+                event_log_accept(value.token.text, value.token.length);
                 g_window_manager.insert_feedback_color = rgba_color_from_hex(value.u32_value);
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1402,6 +1425,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", view->top_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     view_set_flag(view, VIEW_TOP_PADDING);
                     view->top_padding = value.int_value;
                     view_update(view);
@@ -1413,6 +1437,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", g_space_manager.top_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     space_manager_set_top_padding_for_all_spaces(&g_space_manager, value.int_value);
                 } else {
                     daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1425,6 +1450,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", view->bottom_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     view_set_flag(view, VIEW_BOTTOM_PADDING);
                     view->bottom_padding = value.int_value;
                     view_update(view);
@@ -1436,6 +1462,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", g_space_manager.bottom_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     space_manager_set_bottom_padding_for_all_spaces(&g_space_manager, value.int_value);
                 } else {
                     daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1448,6 +1475,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", view->left_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     view_set_flag(view, VIEW_LEFT_PADDING);
                     view->left_padding = value.int_value;
                     view_update(view);
@@ -1459,6 +1487,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", g_space_manager.left_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     space_manager_set_left_padding_for_all_spaces(&g_space_manager, value.int_value);
                 } else {
                     daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1471,6 +1500,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", view->right_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     view_set_flag(view, VIEW_RIGHT_PADDING);
                     view->right_padding = value.int_value;
                     view_update(view);
@@ -1482,6 +1512,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", g_space_manager.right_padding);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     space_manager_set_right_padding_for_all_spaces(&g_space_manager, value.int_value);
                 } else {
                     daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1494,6 +1525,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", view->window_gap);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     view_set_flag(view, VIEW_WINDOW_GAP);
                     view->window_gap = value.int_value;
                     view_update(view);
@@ -1505,6 +1537,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 if (value.type == TOKEN_TYPE_INVALID) {
                     fprintf(rsp, "%d\n", g_space_manager.window_gap);
                 } else if (value.type == TOKEN_TYPE_INT) {
+                    event_log_accept(value.token.text, value.token.length);
                     space_manager_set_window_gap_for_all_spaces(&g_space_manager, value.int_value);
                 } else {
                     daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1563,6 +1596,7 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%.4f\n", g_space_manager.split_ratio);
             } else if (value.type == TOKEN_TYPE_FLOAT && in_range_ii(value.float_value, 0.1f, 0.9f)) {
+                if (isfinite(value.float_value)) event_log_accept(value.token.text, value.token.length);
                 g_space_manager.split_ratio = value.float_value;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
@@ -1688,7 +1722,9 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             int t, b;
             char mode[6];
             struct token value = get_token(&message);
-            if ((sscanf(value.text, ARGUMENT_CONFIG_EXTERNAL_BAR, mode, &t, &b) == 3)) {
+            int consumed = 0;
+            if ((sscanf(value.text, ARGUMENT_CONFIG_EXTERNAL_BAR "%n", mode, &t, &b, &consumed) == 3)) {
+                if (consumed == value.length && (string_equals(mode, ARGUMENT_CONFIG_EXTERNAL_BAR_MAIN) || string_equals(mode, ARGUMENT_CONFIG_EXTERNAL_BAR_ALL) || string_equals(mode, ARGUMENT_COMMON_VAL_OFF))) event_log_accept(value.text, value.length);
                 if (string_equals(mode, ARGUMENT_CONFIG_EXTERNAL_BAR_MAIN)) {
                     g_display_manager.mode = EXTERNAL_BAR_MAIN;
                     g_display_manager.top_padding = t;
@@ -1722,7 +1758,7 @@ static void handle_domain_display(FILE *rsp, struct token domain, char *message)
 
     struct token command;
     uint32_t acting_did = display_manager_active_display_id();
-    struct selector selector = parse_display_selector(NULL, &message, acting_did, true);
+    struct selector selector = parse_display_selector(NULL, &message, acting_did, SELECTOR_OPTIONAL);
 
     if (selector.did_parse) {
         acting_did = selector.did;
@@ -1738,7 +1774,7 @@ static void handle_domain_display(FILE *rsp, struct token domain, char *message)
     }
 
     if (token_equals(command, COMMAND_DISPLAY_FOCUS)) {
-        struct selector selector = parse_display_selector(rsp, &message, acting_did, false);
+        struct selector selector = parse_display_selector(rsp, &message, acting_did, SELECTOR_REQUIRED);
         if (selector.did_parse && selector.did) {
             if (acting_did != selector.did) {
                 display_manager_focus_display(selector.did, display_space_id(selector.did));
@@ -1747,7 +1783,7 @@ static void handle_domain_display(FILE *rsp, struct token domain, char *message)
             }
         }
     } else if (token_equals(command, COMMAND_DISPLAY_SPACE)) {
-        struct selector selector = parse_space_selector(rsp, &message, display_space_id(acting_did), false);
+        struct selector selector = parse_space_selector(rsp, &message, display_space_id(acting_did), SELECTOR_REQUIRED);
         if (selector.did_parse && selector.sid) {
             enum space_op_error result = display_manager_focus_space(acting_did, selector.sid);
             if (result == SPACE_OP_ERROR_SAME_DISPLAY) {
@@ -1782,7 +1818,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
 
     struct token command;
     uint64_t acting_sid = space_manager_active_space();
-    struct selector selector = parse_space_selector(NULL, &message, acting_sid, true);
+    struct selector selector = parse_space_selector(NULL, &message, acting_sid, SELECTOR_OPTIONAL);
 
     if (selector.did_parse) {
         acting_sid = selector.sid;
@@ -1799,7 +1835,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
 
     for (; token_is_valid(command); command = get_token(&message)) {
         if (token_equals(command, COMMAND_SPACE_FOCUS)) {
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, false);
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.sid) {
                 enum space_op_error result = space_manager_focus_space(selector.sid);
                 if (result == SPACE_OP_ERROR_SAME_SPACE) {
@@ -1815,7 +1851,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_SWITCH)) {
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, false);
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.sid) {
                 enum space_op_error result = space_manager_switch_space(selector.sid);
                 if (result == SPACE_OP_ERROR_SAME_SPACE) {
@@ -1829,7 +1865,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_MOVE)) {
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, false);
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.sid) {
                 enum space_op_error result = space_manager_move_space_to_space(acting_sid, selector.sid);
                 if (result == SPACE_OP_ERROR_SAME_SPACE) {
@@ -1845,7 +1881,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_SWAP)) {
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, false);
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.sid) {
                 enum space_op_error result = space_manager_swap_space_with_space(acting_sid, selector.sid);
                 if (result == SPACE_OP_ERROR_SAME_SPACE) {
@@ -1859,7 +1895,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_DISPLAY)) {
-            struct selector selector = parse_display_selector(rsp, &message, display_manager_active_display_id(), false);
+            struct selector selector = parse_display_selector(rsp, &message, display_manager_active_display_id(), SELECTOR_REQUIRED);
             if (selector.did_parse && selector.did) {
                 enum space_op_error result = space_manager_move_space_to_display(&g_space_manager, acting_sid, selector.did);
                 if (result == SPACE_OP_ERROR_MISSING_SRC) {
@@ -1879,7 +1915,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_CREATE)) {
-            struct selector selector = parse_display_selector(rsp, &message, display_manager_active_display_id(), true);
+            struct selector selector = parse_display_selector(rsp, &message, display_manager_active_display_id(), SELECTOR_OPTIONAL);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.did) {
@@ -1900,7 +1936,7 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                 daemon_fail(rsp, "cannot create space due to an error with the scripting-addition.\n");
             }
         } else if (token_equals(command, COMMAND_SPACE_DESTROY)) {
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_OPTIONAL);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.sid) {
@@ -1992,7 +2028,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             int t, b, l, r;
             char type[MAXLEN];
             struct token value = get_token(&message);
-            if ((sscanf(value.text, ARGUMENT_SPACE_PADDING, type, &t, &b, &l, &r) == 5)) {
+            int consumed = 0;
+            if ((sscanf(value.text, ARGUMENT_SPACE_PADDING "%n", type, &t, &b, &l, &r, &consumed) == 5)) {
+                if (consumed == value.length && parse_value_type(type)) event_log_accept(value.text, value.length);
                 if (!space_manager_set_padding_for_space(&g_space_manager, acting_sid, parse_value_type(type), t, b, l, r)) {
                     daemon_fail(rsp, "cannot set padding for a non-managed space.\n");
                 }
@@ -2003,7 +2041,9 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
             int gap;
             char type[MAXLEN];
             struct token value = get_token(&message);
-            if ((sscanf(value.text, ARGUMENT_SPACE_GAP, type, &gap) == 2)) {
+            int consumed = 0;
+            if ((sscanf(value.text, ARGUMENT_SPACE_GAP "%n", type, &gap, &consumed) == 2)) {
+                if (consumed == value.length && parse_value_type(type)) event_log_accept(value.text, value.length);
                 if (!space_manager_set_gap_for_space(&g_space_manager, acting_sid, parse_value_type(type), gap)) {
                     daemon_fail(rsp, "cannot set gap for a non-managed space.\n");
                 }
@@ -2073,7 +2113,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
 
     struct token command;
     struct window *acting_window = window_manager_focused_window(&g_window_manager);
-    struct selector selector = parse_window_selector(NULL, &message, acting_window, true);
+    struct selector selector = parse_window_selector(NULL, &message, acting_window, SELECTOR_OPTIONAL);
 
     if (selector.did_parse) {
         acting_window = selector.window;
@@ -2095,7 +2135,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
         }
 
         if (token_equals(command, COMMAND_WINDOW_FOCUS)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_OPTIONAL);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2112,7 +2152,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 daemon_fail(rsp, "could not locate the window to act on!\n");
             }
         } else if (token_equals(command, COMMAND_WINDOW_CLOSE)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_OPTIONAL);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2130,7 +2170,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 daemon_fail(rsp, "could not locate the window to act on!\n");
             }
         } else if (token_equals(command, COMMAND_WINDOW_MINIMIZE)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_OPTIONAL);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2153,7 +2193,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 daemon_fail(rsp, "could not locate the window to act on!\n");
             }
         } else if (token_equals(command, COMMAND_WINDOW_DEMINIMIZE)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, false);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_deminimize_window(selector.window);
                 if (result == WINDOW_OP_ERROR_NOT_MINIMIZED) {
@@ -2163,7 +2203,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_DISPLAY)) {
-            struct selector selector = parse_display_selector(rsp, &message, display_manager_active_display_id(), false);
+            struct selector selector = parse_display_selector(rsp, &message, display_manager_active_display_id(), SELECTOR_REQUIRED);
             if (selector.did_parse && selector.did) {
                 uint64_t sid = display_space_id(selector.did);
                 if (!sid) {
@@ -2179,7 +2219,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             char *next = message;
             if (token_equals(get_token(&next), COMMAND_WINDOW_FOCUS) && !*next) return;
         } else if (token_equals(command, COMMAND_WINDOW_SPACE)) {
-            struct selector selector = parse_space_selector(rsp, &message, space_manager_active_space(), false);
+            struct selector selector = parse_space_selector(rsp, &message, space_manager_active_space(), SELECTOR_REQUIRED);
             char *next = message;
             bool follow = token_equals(get_token(&next), COMMAND_WINDOW_FOCUS) && !*next;
             if (!selector.did_parse || !selector.sid) {
@@ -2202,7 +2242,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_SWAP)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, false);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_swap_window(&g_space_manager, &g_window_manager, acting_window, selector.window);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
@@ -2220,7 +2260,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_WARP)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, false);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_warp_window(&g_space_manager, &g_window_manager, acting_window, selector.window);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
@@ -2238,7 +2278,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 }
             }
         } else if (token_equals(command, COMMAND_WINDOW_STACK)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, false);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_REQUIRED);
             if (selector.did_parse && selector.window) {
                 enum window_op_error result = window_manager_stack_window(&g_space_manager, &g_window_manager, acting_window, selector.window);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_NODE) {
@@ -2262,7 +2302,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(command, COMMAND_WINDOW_GRID)) {
             unsigned r, c, x, y, w, h;
             struct token value = get_token(&message);
-            if ((sscanf(value.text, ARGUMENT_WINDOW_GRID, &r, &c, &x, &y, &w, &h) == 6)) {
+            int consumed = 0;
+            if ((sscanf(value.text, ARGUMENT_WINDOW_GRID "%n", &r, &c, &x, &y, &w, &h, &consumed) == 6)) {
+                if (consumed == value.length) event_log_accept(value.text, value.length);
                 enum window_op_error result = window_manager_apply_grid(&g_space_manager, &g_window_manager, acting_window, r, c, x, y, w, h);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
                     daemon_fail(rsp, "cannot apply grid layout to a managed window.\n");
@@ -2274,7 +2316,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             float x, y;
             char type[MAXLEN];
             struct token value = get_token(&message);
-            if ((sscanf(value.text, ARGUMENT_WINDOW_MOVE, type, &x, &y) == 3)) {
+            int consumed = 0;
+            if ((sscanf(value.text, ARGUMENT_WINDOW_MOVE "%n", type, &x, &y, &consumed) == 3)) {
+                if (consumed == value.length && parse_value_type(type) && isfinite(x) && isfinite(y)) event_log_accept(value.text, value.length);
                 enum window_op_error result = window_manager_move_window_relative(&g_window_manager, acting_window, parse_value_type(type), x, y);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
                     daemon_fail(rsp, "cannot move a managed window.\n");
@@ -2286,7 +2330,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             float w, h;
             char handle[MAXLEN];
             struct token value = get_token(&message);
-            if ((sscanf(value.text, ARGUMENT_WINDOW_RESIZE, handle, &w, &h) == 3)) {
+            int consumed = 0;
+            if ((sscanf(value.text, ARGUMENT_WINDOW_RESIZE "%n", handle, &w, &h, &consumed) == 3)) {
+                if (consumed == value.length && parse_resize_handle(handle) && isfinite(w) && isfinite(h)) event_log_accept(value.text, value.length);
                 enum window_op_error result = window_manager_resize_window_relative(&g_window_manager, acting_window, parse_resize_handle(handle), w, h, true);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_NODE) {
                     daemon_fail(rsp, "cannot locate bsp node for the managed window.\n");
@@ -2302,7 +2348,9 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
             float r;
             char type[MAXLEN];
             struct token value = get_token(&message);
-            if ((sscanf(value.text, ARGUMENT_WINDOW_RATIO, type, &r) == 2)) {
+            int consumed = 0;
+            if ((sscanf(value.text, ARGUMENT_WINDOW_RATIO "%n", type, &r, &consumed) == 2)) {
+                if (consumed == value.length && parse_value_type(type) && isfinite(r)) event_log_accept(value.text, value.length);
                 enum window_op_error result = window_manager_adjust_window_ratio(&g_window_manager, acting_window, parse_value_type(type), r);
                 if (result == WINDOW_OP_ERROR_INVALID_SRC_VIEW) {
                     daemon_fail(rsp, "cannot adjust ratio of a non-managed window.\n");
@@ -2401,6 +2449,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
         } else if (token_equals(command, COMMAND_WINDOW_OPACITY)) {
             struct token_value value = token_to_value(get_token(&message));
             if (value.type == TOKEN_TYPE_FLOAT && in_range_ii(value.float_value, 0.0f, 1.0f)) {
+                if (isfinite(value.float_value)) event_log_accept(value.token.text, value.token.length);
                 if (window_manager_set_opacity(&g_window_manager, acting_window, value.float_value)) {
                     acting_window->opacity = value.float_value;
                 } else {
@@ -2410,7 +2459,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
             }
         } else if (token_equals(command, COMMAND_WINDOW_RAISE)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_OPTIONAL);
             uint32_t selector_wid = 0;
 
             if (token_is_valid(selector.token)) {
@@ -2425,7 +2474,7 @@ static void handle_domain_window(FILE *rsp, struct token domain, char *message)
                 daemon_fail(rsp, "could not raise window with id '%d' due to an error with the scripting-addition.\n", acting_window->id);
             }
         } else if (token_equals(command, COMMAND_WINDOW_LOWER)) {
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_OPTIONAL);
             uint32_t selector_wid = 0;
 
             if (token_is_valid(selector.token)) {
@@ -2473,8 +2522,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         struct token option = properties.did_parse ? get_token(&message) : properties.token;
         if (token_equals(option, ARGUMENT_QUERY_DISPLAY)) {
             uint32_t acting_did = display_manager_active_display_id();
-            struct selector selector = parse_display_selector(rsp, &message, acting_did, true);
-            if (!token_is_valid(selector.token)) LOG_EVENT("acting_display", .did = acting_did, .reason = "active");
+            struct selector selector = parse_display_selector(rsp, &message, acting_did, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.did) {
@@ -2488,8 +2536,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
             fprintf(rsp, "\n");
         } else if (token_equals(option, ARGUMENT_QUERY_SPACE)) {
             uint64_t acting_sid = space_manager_active_space();
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
-            if (!token_is_valid(selector.token)) LOG_EVENT("acting_space", .sid = acting_sid, .reason = "active");
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.sid) {
@@ -2503,8 +2550,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
             fprintf(rsp, "\n");
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
             struct window *acting_window = window_manager_focused_window(&g_window_manager);
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
-            if (!token_is_valid(selector.token)) LOG_WINDOW("acting_window", acting_window, .reason = "focused");
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2532,8 +2578,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         struct token option = properties.did_parse ? get_token(&message) : properties.token;
         if (token_equals(option, ARGUMENT_QUERY_DISPLAY)) {
             uint32_t acting_did = display_manager_active_display_id();
-            struct selector selector = parse_display_selector(rsp, &message, acting_did, true);
-            if (!token_is_valid(selector.token)) LOG_EVENT("acting_display", .did = acting_did, .reason = "active");
+            struct selector selector = parse_display_selector(rsp, &message, acting_did, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.did) {
@@ -2548,8 +2593,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
             }
         } else if (token_equals(option, ARGUMENT_QUERY_SPACE)) {
             uint64_t acting_sid = space_manager_active_space();
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
-            if (!token_is_valid(selector.token)) LOG_EVENT("acting_space", .sid = acting_sid, .reason = "active");
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.sid) {
@@ -2564,8 +2608,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
             }
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
             struct window *acting_window = window_manager_focused_window(&g_window_manager);
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
-            if (!token_is_valid(selector.token)) LOG_WINDOW("acting_window", acting_window, .reason = "focused");
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2592,8 +2635,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
         struct token option = properties.did_parse ? get_token(&message) : properties.token;
         if (token_equals(option, ARGUMENT_QUERY_DISPLAY)) {
             uint32_t acting_did = display_manager_active_display_id();
-            struct selector selector = parse_display_selector(rsp, &message, acting_did, true);
-            if (!token_is_valid(selector.token)) LOG_EVENT("acting_display", .did = acting_did, .reason = "active");
+            struct selector selector = parse_display_selector(rsp, &message, acting_did, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.did) {
@@ -2606,8 +2648,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
             window_manager_query_windows_for_display(rsp, acting_did, properties.flags);
         } else if (token_equals(option, ARGUMENT_QUERY_SPACE)) {
             uint64_t acting_sid = space_manager_active_space();
-            struct selector selector = parse_space_selector(rsp, &message, acting_sid, true);
-            if (!token_is_valid(selector.token)) LOG_EVENT("acting_space", .sid = acting_sid, .reason = "active");
+            struct selector selector = parse_space_selector(rsp, &message, acting_sid, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.sid) {
@@ -2620,8 +2661,7 @@ static void handle_domain_query(FILE *rsp, struct token domain, char *message)
             window_manager_query_windows_for_spaces(rsp, &acting_sid, 1, properties.flags);
         } else if (token_equals(option, ARGUMENT_QUERY_WINDOW)) {
             struct window *acting_window = window_manager_focused_window(&g_window_manager);
-            struct selector selector = parse_window_selector(rsp, &message, acting_window, true);
-            if (!token_is_valid(selector.token)) LOG_WINDOW("acting_window", acting_window, .reason = "focused");
+            struct selector selector = parse_window_selector(rsp, &message, acting_window, SELECTOR_QUERY);
 
             if (token_is_valid(selector.token)) {
                 if (selector.did_parse && selector.window) {
@@ -2740,7 +2780,7 @@ static bool parse_rule(FILE *rsp, char **message, struct rule *rule, struct toke
                 rule_effects_set_flag(&rule->effects, RULE_FOLLOW_SPACE);
             }
 
-            struct selector selector = parse_display_selector(rsp, &value, display_manager_active_display_id(), false);
+            struct selector selector = parse_display_selector(rsp, &value, display_manager_active_display_id(), SELECTOR_REQUIRED);
             if (selector.did_parse && selector.did) {
                 rule->effects.did = selector.did;
             } else {
@@ -2754,7 +2794,7 @@ static bool parse_rule(FILE *rsp, char **message, struct rule *rule, struct toke
                 rule_effects_set_flag(&rule->effects, RULE_FOLLOW_SPACE);
             }
 
-            struct selector selector = parse_space_selector(rsp, &value, space_manager_active_space(), false);
+            struct selector selector = parse_space_selector(rsp, &value, space_manager_active_space(), SELECTOR_REQUIRED);
             if (selector.did_parse && selector.sid) {
                 rule->effects.sid = selector.sid;
             } else {
@@ -2883,6 +2923,7 @@ static void handle_domain_rule(FILE *rsp, struct token domain, char *message)
     } else if (token_equals(command, COMMAND_RULE_APPLY)) {
         struct token_value value = token_to_value(get_token(&message));
         if (value.type == TOKEN_TYPE_INT) {
+            event_log_accept(value.token.text, value.token.length);
             if (!rule_reapply_by_index(value.int_value)) {
                 daemon_fail(rsp, "rule with index '%d' not found.\n", value.int_value);
             }
@@ -2902,6 +2943,7 @@ static void handle_domain_rule(FILE *rsp, struct token domain, char *message)
     } else if (token_equals(command, COMMAND_RULE_REM)) {
         struct token_value value = token_to_value(get_token(&message));
         if (value.type == TOKEN_TYPE_INT) {
+            event_log_accept(value.token.text, value.token.length);
             if (!rule_remove_by_index(value.int_value)) {
                 daemon_fail(rsp, "rule with index '%d' not found.\n", value.int_value);
             }
@@ -3017,6 +3059,7 @@ static void handle_domain_signal(FILE *rsp, struct token domain, char *message)
     } else if (token_equals(command, COMMAND_SIGNAL_REM)) {
         struct token_value value = token_to_value(get_token(&message));
         if (value.type == TOKEN_TYPE_INT) {
+            event_log_accept(value.token.text, value.token.length);
             if (!event_signal_remove_by_index(value.int_value)) {
                 daemon_fail(rsp, "signal with index '%d' not found.\n", value.int_value);
             }

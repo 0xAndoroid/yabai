@@ -2631,6 +2631,7 @@ static void window_manager_toggle_window_zoom(struct window_manager *wm, struct 
     } else if (node->zoom) {
         LOG_WINDOW("focus_skipped", window, .sid = view->sid, .reason = "zoom target no longer eligible");
     }
+    LOG_WINDOW("zoom_order", window, .sid = view->sid, .reason = kind, .result = node->zoom ? "on" : "off");
 }
 
 void window_manager_toggle_window_zoom_parent(struct window_manager *wm, struct window *window)

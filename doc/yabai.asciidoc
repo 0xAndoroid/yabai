@@ -140,6 +140,7 @@ Global Settings
 *event_log* ['<off|on|verbose>']::
     Write JSON lines to ~/Library/Logs/yabai/events.log. Keep one previous file, up to 8 MiB each. +
     The default is 'on'. Window titles and free-form arguments are omitted. +
+    After a visible zoom change, the log samples screen order asynchronously. +
     Use 'verbose' to include titles, full commands and reasons for ignored events.
 
 *external_bar* ['<main|all|off>:<top_padding>:<bottom_padding>']::
