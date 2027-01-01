@@ -1,5 +1,6 @@
 extern struct display_manager g_display_manager;
 extern struct window_manager g_window_manager;
+extern struct mouse_state g_mouse_state;
 extern int g_connection;
 
 bool display_manager_query_displays(FILE *rsp, uint64_t flags)
@@ -506,6 +507,13 @@ bool display_manager_focus_desktop(uint32_t did, uint64_t sid, bool warp)
 
 bool display_manager_focus_display(uint32_t did, uint64_t sid)
 {
+    // An explicit focus supersedes a hover request still waiting for its
+    // display notification, which would otherwise suppress hover there.
+    if (g_mouse_state.ffm_display_id) {
+        LOG_EVENT("hover_display", .did = g_mouse_state.ffm_display_id, .reason = "superseded", .result = "retired");
+        g_mouse_state.ffm_display_id = 0;
+    }
+
     struct window *window = window_manager_find_window_on_space_by_rank_filtering_window(&g_window_manager, sid, 1, 0);
     LOG_EVENT("display_focus", .did = did, .sid = sid, .wid = window ? window->id : 0, .reason = window ? "display_rank" : "no_tracked_window", .result = window ? "raise" : "finder_desktop");
     if (window) {
