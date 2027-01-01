@@ -1441,6 +1441,11 @@ void space_manager_handle_display_add(struct space_manager *sm, uint32_t did)
                 struct space_label *label = space_manager_get_label_for_space(sm, view->sid);
                 if (label) label->sid = sid;
 
+                for (int k = 0; k < buf_len(g_window_manager.rules); ++k) {
+                    struct rule_effects *effects = &g_window_manager.rules[k].effects;
+                    if (effects->sid && effects->sid == view->sid) effects->sid = sid;
+                }
+
                 view->sid = sid;
                 view->uuid = CFRetain(uuid);
 
