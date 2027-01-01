@@ -2767,7 +2767,7 @@ static void window_manager_validate_windows_on_space(struct window_manager *wm, 
 
         if (!found) {
             struct window *window = window_manager_find_window(wm, view_window_list[i]);
-            if (!window) continue;
+            if (!window || window == g_mouse_state.window) continue;
 
             //
             // @cleanup
@@ -2791,6 +2791,7 @@ static void window_manager_validate_windows_on_space(struct window_manager *wm, 
 
 static void window_manager_check_for_windows_on_space(struct window_manager *wm, struct view *view, uint32_t *window_list, int window_count)
 {
+    struct view **sources = NULL;
     for (int i = 0; i < window_count; ++i) {
         struct window *window = window_manager_find_window(wm, window_list[i]);
         if (!window) {
@@ -2807,6 +2808,8 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
 
         struct view *existing_view = window_manager_find_managed_window(wm, window);
         if (existing_view && existing_view->layout != VIEW_FLOAT && existing_view != view) {
+            // WindowServer can report the destination before mouse-up decides the drop.
+            if (window == g_mouse_state.window) continue;
 
             //
             // @cleanup
@@ -2823,6 +2826,7 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
             window_manager_remove_managed_window(wm, window->id);
             window_manager_purify_window(wm, window);
             view_set_flag(existing_view, VIEW_IS_DIRTY);
+            ts_buf_push(sources, existing_view);
         }
 
         if (!existing_view || (existing_view->layout != VIEW_FLOAT && existing_view != view)) {
@@ -2841,6 +2845,14 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
             window_manager_add_managed_window(wm, window, view);
             view_set_flag(view, VIEW_IS_DIRTY);
         }
+    }
+
+    for (int i = 0; i < ts_buf_len(sources); ++i) {
+        struct view *source = sources[i];
+        if (!view_is_dirty(source) || !space_is_visible(source->sid)) continue;
+        if (view_is_invalid(source)) view_update(source);
+        window_node_flush(source->root);
+        view_clear_flag(source, VIEW_IS_DIRTY);
     }
 }
 
