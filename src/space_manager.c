@@ -1269,9 +1269,7 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
     if (is_animating) return SPACE_OP_ERROR_DISPLAY_IS_ANIMATING;
 
     if (scripting_addition_focus_space(sid) || display_space_id(new_did) == sid) {
-        if (focus_display) {
-            display_manager_focus_display(new_did, sid);
-        }
+        if (focus_display && !display_manager_focus_display(new_did, sid)) return SPACE_OP_ERROR_FOCUS_TIMEOUT;
     } else if (!space_manager_focus_space_using_gesture(new_did, sid)) {
         return SPACE_OP_ERROR_GESTURE;
     } else if (workspace_is_macos_goldengate() && ![NSThread isMainThread]) {
@@ -1282,7 +1280,8 @@ enum space_op_error space_manager_focus_space(uint64_t sid)
         }
         g_space_manager.swipe_target = 0;
         LOG_EVENT("swipe_guard_released", .sid = sid, .did = new_did, .reason = "arrived");
-        if (focus_display && space_manager_active_space() != sid) display_manager_focus_display(new_did, sid);
+        if (focus_display && (space_manager_active_space() != sid || display_manager_active_display_id() != new_did) &&
+            !display_manager_focus_display(new_did, sid)) return SPACE_OP_ERROR_FOCUS_TIMEOUT;
     }
 
     return SPACE_OP_ERROR_SUCCESS;

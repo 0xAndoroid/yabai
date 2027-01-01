@@ -462,7 +462,44 @@ void display_manager_set_active_display_id(uint32_t did)
     CFRelease(uuid);
 }
 
-void display_manager_focus_display(uint32_t did, uint64_t sid)
+static uint32_t display_manager_desktop_window(uint32_t did)
+{
+    pid_t finder = process_pid_for_psn(g_process_manager.finder_psn);
+    if (!finder) return 0;
+
+    CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
+    if (!windows) return 0;
+
+    uint32_t wid = 0;
+    CGRect bounds = CGDisplayBounds(did);
+    int level = CGWindowLevelForKey(kCGDesktopIconWindowLevelKey);
+    for (CFIndex i = 0; i < CFArrayGetCount(windows); ++i) {
+        CFDictionaryRef info = CFArrayGetValueAtIndex(windows, i);
+        int owner, layer;
+        CGRect frame;
+        if (CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowOwnerPID), kCFNumberIntType, &owner) && owner == finder &&
+            CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowLayer), kCFNumberIntType, &layer) && layer == level &&
+            CGRectMakeWithDictionaryRepresentation(CFDictionaryGetValue(info, kCGWindowBounds), &frame) && CGRectEqualToRect(frame, bounds)) {
+            CFNumberGetValue(CFDictionaryGetValue(info, kCGWindowNumber), kCFNumberSInt32Type, &wid);
+            break;
+        }
+    }
+    CFRelease(windows);
+    return wid;
+}
+
+bool display_manager_focus_desktop(uint32_t did, uint64_t sid, bool warp)
+{
+    // Activating Finder alone can raise its last document on another display.
+    uint32_t desktop = display_manager_desktop_window(did);
+    if (!desktop || !sid || display_space_id(did) != sid) return false;
+    if (warp) CGWarpMouseCursorPosition(display_center(did));
+    display_manager_set_active_display_id(did);
+    window_manager_focus_window_without_raise(&g_process_manager.finder_psn, desktop);
+    return space_manager_active_space() == sid && display_manager_active_display_id() == did;
+}
+
+bool display_manager_focus_display(uint32_t did, uint64_t sid)
 {
     struct window *window = window_manager_find_window_on_space_by_rank_filtering_window(&g_window_manager, sid, 1, 0);
     LOG_EVENT("display_focus", .did = did, .sid = sid, .wid = window ? window->id : 0, .reason = window ? "display_rank" : "no_tracked_window", .result = window ? "raise" : "warp_without_click");
@@ -471,17 +508,10 @@ void display_manager_focus_display(uint32_t did, uint64_t sid)
         window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
         window_manager_center_mouse(&g_window_manager, window);
         display_manager_set_active_display_id(did);
-    } else {
-        CGPoint point = display_center(did);
-        CGWarpMouseCursorPosition(point);
-        display_manager_set_active_display_id(did);
-
-        if (space_manager_active_space() != display_space_id(did)) {
-            LOG_EVENT("focus_finder", .did = did, .sid = sid, .reason = "display still inactive");
-            // An untracked window can still receive a click on an apparently empty Desktop.
-            _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
-        }
+        return true;
     }
+
+    return display_manager_focus_desktop(did, sid, true);
 }
 
 enum space_op_error display_manager_focus_space(uint32_t did, uint64_t sid)

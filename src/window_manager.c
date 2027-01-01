@@ -2349,6 +2349,8 @@ enum space_op_error window_manager_send_window_to_space(struct space_manager *sm
         if (next) {
             LOG_EVENT("focus_request", .wid = next->id, .reason = __func__, .result = "raise");
             window_manager_focus_window_with_raise(&next->application->psn, next->id, next->ref);
+        } else if (mode == WINDOW_SEND_TO_DISPLAY) {
+            display_manager_focus_desktop(space_display_id(src_sid), src_sid, false);
         } else {
             LOG_EVENT("focus_finder", .reason = __func__);
             _SLPSSetFrontProcessWithOptions(&g_process_manager.finder_psn, 0, kCPSNoWindows);
