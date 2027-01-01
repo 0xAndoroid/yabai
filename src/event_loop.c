@@ -824,6 +824,12 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
     }
 
     event_signal_push(SIGNAL_WINDOW_MINIMIZED, window);
+
+    if (g_mouse_state.ffm_window_id == window->id) g_mouse_state.ffm_window_id = 0;
+    if (g_window_manager.focused_window_id == window->id) {
+        g_window_manager.focused_window_id = 0;
+        window_manager_set_window_opacity(&g_window_manager, window, g_window_manager.normal_window_opacity);
+    }
 }
 
 static EVENT_HANDLER(WINDOW_DEMINIMIZED)
@@ -855,6 +861,10 @@ static EVENT_HANDLER(WINDOW_DEMINIMIZED)
     if (window_manager_find_lost_focused_event(&g_window_manager, window->id)) {
         event_loop_post(&g_event_loop, WINDOW_FOCUSED, (void *)(intptr_t) window->id, 0);
         window_manager_remove_lost_focused_event(&g_window_manager, window->id);
+    } else if (!g_window_manager.focused_window_id && application_is_frontmost(window->application) &&
+               application_focused_window(window->application) == window->id) {
+        // AppKit can restore the last key window without a focus notification.
+        window_did_receive_focus(&g_window_manager, &g_mouse_state, window);
     }
 
     event_signal_push(SIGNAL_WINDOW_DEMINIMIZED, window);
