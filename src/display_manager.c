@@ -8,15 +8,14 @@ bool display_manager_query_displays(FILE *rsp, uint64_t flags)
     TIME_FUNCTION;
 
     int count;
-    uint32_t *display_list = display_manager_active_display_list(&count);
-    if (!display_list) return false;
+    uint32_t *display_list = display_manager_query_display_list(&count);
 
     fprintf(rsp, "[");
     for (int i = 0; i < count; ++i) {
+        if (i) fprintf(rsp, ",");
         display_serialize(rsp, display_list[i], flags);
-        fprintf(rsp, "%c", i < count - 1 ? ',' : ']');
     }
-    fprintf(rsp, "\n");
+    fprintf(rsp, "]\n");
 
     return true;
 }
@@ -391,7 +390,7 @@ bool display_manager_display_is_animating(uint32_t did)
 
 int display_manager_active_display_count(void)
 {
-    uint32_t count;
+    uint32_t count = 0;
     CGGetActiveDisplayList(0, NULL, &count);
     return (int)count;
 }
@@ -400,7 +399,28 @@ uint32_t *display_manager_active_display_list(int *count)
 {
     int display_count = display_manager_active_display_count();
     uint32_t *result = ts_alloc_list(uint32_t, display_count);
-    CGGetActiveDisplayList(display_count, result, (uint32_t*)count);
+    *count = 0;
+    if (display_count) CGGetActiveDisplayList(display_count, result, (uint32_t*)count);
+    return result;
+}
+
+uint32_t *display_manager_query_display_list(int *count)
+{
+    uint32_t *result = display_manager_active_display_list(count);
+    if (*count) return result;
+
+    // Sleeping displays are inactive, but Mission Control still manages their
+    // desktops. Use the same identifiers as an explicit --display query.
+    CFArrayRef displays = SLSCopyManagedDisplays(g_connection);
+    if (!displays) return result;
+
+    int n = CFArrayGetCount(displays);
+    result = ts_alloc_list(uint32_t, n);
+    for (int i = 0; i < n; ++i) {
+        uint32_t did = display_id(CFArrayGetValueAtIndex(displays, i));
+        if (did) result[(*count)++] = did;
+    }
+    CFRelease(displays);
     return result;
 }
 

@@ -24,6 +24,18 @@ bool space_manager_query_space(FILE *rsp, uint64_t sid, uint64_t flags)
     return true;
 }
 
+static void space_manager_serialize_spaces(FILE *rsp, uint64_t *space_list, int space_count, uint64_t flags, bool *did_output)
+{
+    for (int i = 0; i < space_count; ++i) {
+        struct view *view = space_manager_query_view(&g_space_manager, space_list[i]);
+        if (!view) continue;
+
+        if (*did_output) fprintf(rsp, ",");
+        view_serialize(rsp, view, flags);
+        *did_output = true;
+    }
+}
+
 bool space_manager_query_spaces_for_window(FILE *rsp, struct window *window, uint64_t flags)
 {
     TIME_FUNCTION;
@@ -32,15 +44,10 @@ bool space_manager_query_spaces_for_window(FILE *rsp, struct window *window, uin
     uint64_t *space_list = window_space_list(window->id, &space_count);
     if (!space_list) return false;
 
+    bool did_output = false;
     fprintf(rsp, "[");
-    for (int i = 0; i < space_count; ++i) {
-        struct view *view = space_manager_query_view(&g_space_manager, space_list[i]);
-        if (!view) continue;
-
-        view_serialize(rsp, view, flags);
-        fprintf(rsp, "%c", i < space_count - 1 ? ',' : ']');
-    }
-    fprintf(rsp, "\n");
+    space_manager_serialize_spaces(rsp, space_list, space_count, flags, &did_output);
+    fprintf(rsp, "]\n");
 
     return true;
 }
@@ -53,15 +60,10 @@ bool space_manager_query_spaces_for_display(FILE *rsp, uint32_t did, uint64_t fl
     uint64_t *space_list = display_space_list(did, &space_count);
     if (!space_list) return false;
 
+    bool did_output = false;
     fprintf(rsp, "[");
-    for (int i = 0; i < space_count; ++i) {
-        struct view *view = space_manager_query_view(&g_space_manager, space_list[i]);
-        if (!view) continue;
-
-        view_serialize(rsp, view, flags);
-        fprintf(rsp, "%c", i < space_count - 1 ? ',' : ']');
-    }
-    fprintf(rsp, "\n");
+    space_manager_serialize_spaces(rsp, space_list, space_count, flags, &did_output);
+    fprintf(rsp, "]\n");
 
     return true;
 }
@@ -71,8 +73,8 @@ bool space_manager_query_spaces_for_displays(FILE *rsp, uint64_t flags)
     TIME_FUNCTION;
 
     int display_count;
-    uint32_t *display_list = display_manager_active_display_list(&display_count);
-    if (!display_list) return false;
+    uint32_t *display_list = display_manager_query_display_list(&display_count);
+    bool did_output = false;
 
     fprintf(rsp, "[");
     for (int i = 0; i < display_count; ++i) {
@@ -80,17 +82,9 @@ bool space_manager_query_spaces_for_displays(FILE *rsp, uint64_t flags)
         uint64_t *space_list = display_space_list(display_list[i], &space_count);
         if (!space_list) continue;
 
-        for (int j = 0; j < space_count; ++j) {
-            struct view *view = space_manager_query_view(&g_space_manager, space_list[j]);
-            if (!view) continue;
-
-            view_serialize(rsp, view, flags);
-            if (j < space_count - 1) fprintf(rsp, ",");
-        }
-
-        fprintf(rsp, "%c", i < display_count - 1 ? ',' : ']');
+        space_manager_serialize_spaces(rsp, space_list, space_count, flags, &did_output);
     }
-    fprintf(rsp, "\n");
+    fprintf(rsp, "]\n");
 
     return true;
 }
